@@ -17,6 +17,6 @@ async def build_references() -> tuple[list[str], list[dict]]:
     converter = await asyncio.to_thread(DoclingConverter, settings.reference_pdf)
     doc_iterator = DoclingItemsIterator(docling.tokenizer, Splitter())
     for i, chunk in enumerate(docling.chunker.chunk(converter.result.document)):
-        print(f"--- Chunk {i} ---")
+        # print(f"--- Chunk {i} ---")
         doc_iterator.run(i, chunk)
     return doc_iterator.texts, doc_iterator.chunks

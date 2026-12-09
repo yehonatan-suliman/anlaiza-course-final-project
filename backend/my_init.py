@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     discord_token: str | None = None
     db_path: str = "./chroma_db"
     embedding_model: str = "nomic-embed-text"
+    llm_model: str = "qwen3:4b-instruct"
     ollama_base_url: str = "http://localhost:11434"
     reference_pdf: Path = Path("./data/docs/store_info.pdf")
 

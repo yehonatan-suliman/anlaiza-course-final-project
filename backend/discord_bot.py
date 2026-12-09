@@ -2,6 +2,7 @@ import asyncio
 
 import discord
 
+from nodes.request_classification import classify_request
 from chat import get_reply
 
 intents = discord.Intents.default()
@@ -23,9 +24,14 @@ async def on_message(message: discord.Message):
     async with message.channel.typing():
         try:
             # Run in a thread so a slow LLM call doesn't block the API or the bot
-            reply = await asyncio.to_thread(
-                get_reply, str(message.author.id), message.content
+            # reply = await asyncio.to_thread(
+            #     get_reply, str(message.author.id), message.content
+            # )
+            reply_structure = await asyncio.to_thread(
+                classify_request, message.content
             )
+            print(reply_structure)
+            reply = str(reply_structure.request_type)
         except Exception as e:
             reply = f"Error talking to the assistant: {e}"
 
