@@ -15,6 +15,8 @@ __pycache__/
 # Environment / secrets
 .env
 .env.*
+!.env.example
+chroma_db/
 
 # Editors / OS
 .vscode/
