@@ -4,6 +4,7 @@ from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).parent
+ROOT_DIR = BACKEND_DIR.parent
 
 
 class Settings(BaseSettings):
@@ -15,6 +16,23 @@ class Settings(BaseSettings):
     llm_model: str = "qwen3:4b-instruct"
     ollama_base_url: str = "http://localhost:11434"
     reference_pdf: Path = Path("./data/docs/store_info.pdf")
+
+    # SQL database: if SQL_HOST is empty, a local SQLite file is used instead
+    sql_host: str | None = None
+    sql_port: int = 5432
+    sql_user: str = "postgres"
+    sql_password: str = ""
+    sql_db_name: str = "store"
+    sqlite_path: Path = ROOT_DIR / "store.db"
+
+    @property
+    def sql_url(self) -> str:
+        if self.sql_host:
+            return (
+                f"postgresql+psycopg://{self.sql_user}:{self.sql_password}"
+                f"@{self.sql_host}:{self.sql_port}/{self.sql_db_name}"
+            )
+        return f"sqlite:///{self.sqlite_path}"
 
 
 settings = Settings()

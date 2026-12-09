@@ -8,3 +8,6 @@ langchain>=1.0
 langchain-ollama
 langchain_chroma
 docling
+sqlalchemy
+alembic
+psycopg[binary]

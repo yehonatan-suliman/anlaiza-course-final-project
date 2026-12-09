@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 
 from chat import get_reply
+from database.sql_db import init_db
 from database.vector_db import db
 from discord_bot import client
 from my_init import settings
@@ -13,6 +14,8 @@ from utils.upload_data import build_references
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await asyncio.to_thread(init_db)
+
     # Load the reference PDF into the vector DB once (Chroma persists it on disk)
     if db.has_reference():
         print("Reference data already in the vector DB - skipping upload")
