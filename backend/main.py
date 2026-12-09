@@ -1,24 +1,30 @@
 import asyncio
-import os
 from contextlib import asynccontextmanager
 
-from dotenv import load_dotenv
 from fastapi import FastAPI
 from pydantic import BaseModel
 
 from chat import get_reply
+from database.vector_db import db
 from discord_bot import client
-
-load_dotenv()
+from my_init import settings
+from utils.upload_data import build_references
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Load the reference PDF into the vector DB once (Chroma persists it on disk)
+    if db.has_reference():
+        print("Reference data already in the vector DB - skipping upload")
+    else:
+        texts, metadatas = await build_references()
+        await asyncio.to_thread(db.set_reference, texts, metadatas)
+        print(f"Loaded {len(texts)} reference chunks into the vector DB")
+
     # Start the Discord bot alongside the API, stop it on shutdown
-    token = os.getenv("DISCORD_TOKEN")
     task = None
-    if token:
-        task = asyncio.create_task(client.start(token))
+    if settings.discord_token:
+        task = asyncio.create_task(client.start(settings.discord_token))
     else:
         print("DISCORD_TOKEN not set - running API without the Discord bot")
     yield

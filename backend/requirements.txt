@@ -1,4 +1,6 @@
 fastapi[standard]
 uvicorn[standard]
 python-dotenv
+pydantic-settings
 discord.py
+langchain-text-splitters
