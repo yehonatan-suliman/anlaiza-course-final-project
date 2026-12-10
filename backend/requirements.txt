@@ -13,3 +13,4 @@ sqlalchemy
 alembic
 psycopg[binary]
 fastmcp
+mcp>=2

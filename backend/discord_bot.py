@@ -1,5 +1,3 @@
-import asyncio
-
 import discord
 
 from graph import run_graph
@@ -22,10 +20,7 @@ async def on_message(message: discord.Message):
 
     async with message.channel.typing():
         try:
-            # Run in a thread so a slow LLM call doesn't block the API or the bot
-            reply = await asyncio.to_thread(
-                run_graph, message.author.id, message.content
-            )
+            reply = await run_graph(message.author.id, message.content)
         except Exception as e:
             reply = f"Error talking to the assistant: {e}"
 

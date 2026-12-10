@@ -31,16 +31,19 @@ class StockItem(BaseModel):
     id: int
     name: str
     category: str
-    price: float
-    quantity: float
-    unit: str
+    price_per_container: float
+    containers_in_stock: float
+    container: str
+    container_amount: float
+    unit: str  # unit of container_amount
     in_stock: bool
 
 
 def _to_item(row: Stock) -> StockItem:
     return StockItem(
         id=row.id, name=row.name, category=row.category,
-        price=float(row.price), quantity=float(row.quantity), unit=row.unit,
+        price_per_container=float(row.price), containers_in_stock=float(row.quantity),
+        container=row.container, container_amount=float(row.container_amount), unit=row.unit,
         in_stock=row.quantity > 0,
     )
 
@@ -79,7 +82,8 @@ def search_stock(query: str) -> list[StockItem]:
 
 @mcp.tool
 def get_stock_item(product_name: str) -> StockItem:
-    """Get one product's price, quantity and unit by name."""
+    """Get one product by name: its container (e.g. carton of 1 liter), price per container
+    and how many containers are in stock."""
     with SessionLocal() as session:
         return _to_item(_find_one(session, product_name))
 
