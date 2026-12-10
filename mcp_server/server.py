@@ -1,0 +1,98 @@
+"""Read-only FastMCP server for the store's stock table
+(PostgreSQL, or local SQLite when SQL_HOST is empty).
+
+Run from the project root (stdio transport):
+    python mcp_server/server.py
+
+It only gives information: there are no tools that change data.
+The LLM never writes SQL: it can only call these typed tools, and every tool validates input.
+"""
+import sys
+from pathlib import Path
+
+# Reuse the backend's models, DB connection and settings (backend/ is a sibling folder)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+
+from fastmcp import FastMCP  # noqa: E402
+from fastmcp.exceptions import ToolError  # noqa: E402
+from pydantic import BaseModel  # noqa: E402
+from sqlalchemy import func, select  # noqa: E402
+
+from database.models import Stock  # noqa: E402
+from database.sql_db import SessionLocal  # noqa: E402
+
+mcp = FastMCP(
+    name="store-stock",
+    instructions="Read-only information about the store's products: names, prices and quantities in stock.",
+)
+
+
+class StockItem(BaseModel):
+    id: int
+    name: str
+    category: str
+    price: float
+    quantity: float
+    unit: str
+    in_stock: bool
+
+
+def _to_item(row: Stock) -> StockItem:
+    return StockItem(
+        id=row.id, name=row.name, category=row.category,
+        price=float(row.price), quantity=float(row.quantity), unit=row.unit,
+        in_stock=row.quantity > 0,
+    )
+
+
+def _find_one(session, product_name: str) -> Stock:
+    """Exact (case-insensitive) name match, else a single partial match; raises otherwise."""
+    name = product_name.strip().lower()
+    if not name:
+        raise ToolError("Product name must not be empty.")
+    row = session.scalar(select(Stock).where(func.lower(Stock.name) == name))
+    if row:
+        return row
+    rows = session.scalars(select(Stock).where(func.lower(Stock.name).contains(name))).all()
+    if len(rows) == 1:
+        return rows[0]
+    if not rows:
+        raise ToolError(f"No product named '{product_name}'.")
+    options = ", ".join(r.name for r in rows)
+    raise ToolError(f"'{product_name}' matches several products: {options}. Use the exact name.")
+
+
+@mcp.tool
+def search_stock(query: str) -> list[StockItem]:
+    """Find products whose name or category contains the query (case-insensitive)."""
+    q = query.strip().lower()
+    if not q:
+        raise ToolError("Query must not be empty.")
+    with SessionLocal() as session:
+        rows = session.scalars(
+            select(Stock)
+            .where(func.lower(Stock.name).contains(q) | func.lower(Stock.category).contains(q))
+            .order_by(Stock.name)
+        ).all()
+        return [_to_item(r) for r in rows]
+
+
+@mcp.tool
+def get_stock_item(product_name: str) -> StockItem:
+    """Get one product's price, quantity and unit by name."""
+    with SessionLocal() as session:
+        return _to_item(_find_one(session, product_name))
+
+
+@mcp.tool
+def list_stock(category: str | None = None) -> list[StockItem]:
+    """List all products, optionally only one category (e.g. Dairy, Bakery, Produce)."""
+    with SessionLocal() as session:
+        stmt = select(Stock).order_by(Stock.category, Stock.name)
+        if category:
+            stmt = stmt.where(func.lower(Stock.category) == category.strip().lower())
+        return [_to_item(r) for r in session.scalars(stmt).all()]
+
+
+if __name__ == "__main__":
+    mcp.run()  # stdio

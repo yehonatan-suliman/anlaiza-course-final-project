@@ -12,3 +12,4 @@ docling
 sqlalchemy
 alembic
 psycopg[binary]
+fastmcp
