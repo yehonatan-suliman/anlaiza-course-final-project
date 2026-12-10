@@ -5,6 +5,7 @@ pydantic-settings
 discord.py
 langchain-text-splitters
 langchain>=1.0
+langgraph
 langchain-ollama
 langchain_chroma
 docling

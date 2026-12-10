@@ -50,6 +50,11 @@ class VectorDB:
         """True if the reference collection already has data (it persists between runs)."""
         return bool(self.reference_vector.get(limit=1)["ids"])
 
+    def search_reference(self, query: str, k: int = 4) -> list[tuple[str, dict, float]]:
+        """Closest reference chunks to the query: (text, metadata, distance), lower distance = closer."""
+        results = self.reference_vector.similarity_search_with_score(query, k=k)
+        return [(doc.page_content, doc.metadata, score) for doc, score in results]
+
     def headings(self) -> list[str]:
         """All distinct headings already stored in the data collection (PDF chunks and admin entries)."""
         metadatas = self.data_vector.get(include=["metadatas"])["metadatas"]

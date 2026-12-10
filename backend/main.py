@@ -4,7 +4,6 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from pydantic import BaseModel
 
-from chat import get_reply
 from database.sql_db import init_db
 from database.vector_db import db
 from discord_bot import client
@@ -60,7 +59,8 @@ def health():
 
 @app.post("/chat", response_model=ChatResponse)
 def chat(req: ChatRequest):
-    return ChatResponse(reply=get_reply(req.user_id, req.text))
+    # return ChatResponse(reply=get_reply(req.user_id, req.text))
+    pass
 
 
 if __name__ == "__main__":
