@@ -1,11 +1,17 @@
 """LangGraph flow: classify the request -> router_auth picks the handler (or deny).
 
     START -> classify -?router_auth?-> add_stock | add_info | get_info | stock_question | deny -> END
-                                    -> buy -> validate_order -> confirm_order -> handle_answer -(yes)-> place_order -> END
-                                                    ^                 (pauses)        |  -(cancel)-> END
-                                                    +---------------------------------+ correction
+                                    -> buy -> validate_order -> confirm_order (pauses for the answer)
+                                                    ^                 |
+                                                    |           classify_answer (LLM: intent)
+                                                    |                 |
+                                                    |          ?route_answer?
+                                                    |   confirm -> place_order -> END
+                                                    |   cancel  -> cancel_order -> END
+                                                    +-- change  -> change_order
+                                                        other   -> answer_other (drops the order) -> classify
 
-buy / handle_answer: the LLM structures the customer's text (nodes/buy_request_structure.py).
+buy / change_order: the LLM structures the customer's text (nodes/buy_request_structure.py).
 validate_order: code checks it against the catalog and converts amounts (nodes/buy_request_validation.py).
 
 Human in the loop: confirm_order only calls interrupt(), which pauses the graph and saves it with
@@ -13,19 +19,21 @@ the checkpointer (SQL, see database/checkpointer.py). The customer's next messag
 channel resumes it instead of starting a new run (see run_graph).
 """
 import logging
-import re
+import operator
 import time
-from typing import TypedDict
+from datetime import datetime
+from typing import Annotated, TypedDict
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from nodes.answer_classification import AnswerIntent, classify_answer
 from nodes.buy_request_structure import Extraction, structure_buy_request
 from nodes.buy_request_validation import BuyRequest, validate_buy_request
 from nodes.request_classification import RequestType, classify_request
 from nodes.respone_get_info import respone_get_info
-from nodes.router import router_auth
+from nodes.router import ANSWER_ROUTES, route_answer, router_auth
 from nodes.stock_agent import answer_stock_question
 from utils.mcp_tools import load_catalog
 
@@ -38,6 +46,16 @@ def _short(text: str, n: int = 80) -> str:
     return text if len(text) <= n else text[: n - 3] + "..."
 
 
+def _log(node: str, msg: str, *args, level: int = logging.INFO) -> dict:
+    """Write one step to the Python log AND return it as a state update for `log`.
+
+    Usage in a node: return {..., **_log("buy", "items=%s", items)}
+    """
+    text = msg % args if args else msg
+    log.log(level, "%s: %s", node, text)
+    return {"log": [f"{datetime.now():%H:%M:%S} {node}: {text}"]}
+
+
 class GraphState(TypedDict, total=False):
     user_id: str
     text: str
@@ -47,14 +65,17 @@ class GraphState(TypedDict, total=False):
     extraction: dict | None  # Extraction.model_dump(): the LLM's output, not validated yet
     catalog: list[dict] | None  # products the extraction was made with (validated against the same)
     answer: str         # the customer's answer to the confirmation question
+    answer_intent: AnswerIntent  # what that answer means: confirm / cancel / change / other
+    # What each node did, in order. operator.add: every node's {"log": [...]} is appended
+    # to the list instead of replacing it. Saved with the conversation by the checkpointer.
+    log: Annotated[list[str], operator.add]
 
 
 # ---------- nodes ----------
 
 def classify_node(state: GraphState) -> GraphState:
     request_type = classify_request(state["text"]).request_type
-    log.info("classify: user=%s -> %s", state["user_id"], request_type)
-    return {"request_type": request_type}
+    return {"request_type": request_type, **_log("classify", "user=%s -> %s", state["user_id"], request_type)}
 
 
 def _order_lines(order: BuyRequest) -> str:
@@ -65,19 +86,23 @@ async def buy_node(state: GraphState) -> GraphState:
     """Step 1: the LLM structures the order (not checked yet)."""
     catalog = await load_catalog()
     extraction = await structure_buy_request(state["text"], catalog)
-    log.info("buy: user=%s extracted=%s", state["user_id"],
-             [(i.product_id, i.amount, i.unit_word) for i in extraction.items])
     # order=None: a new order, not a correction
-    return {"extraction": extraction.model_dump(), "catalog": list(catalog.values()), "order": None}
+    return {
+        "extraction": extraction.model_dump(), "catalog": list(catalog.values()), "order": None,
+        **_log("buy", "user=%s extracted=%s", state["user_id"],
+               [(i.product_id, i.amount, i.unit_word) for i in extraction.items]),
+    }
 
 
 def validate_order_node(state: GraphState) -> Command:
     """Step 2: code checks the LLM's output (real products, quantities in containers)."""
     catalog = {p["id"]: p for p in state["catalog"]}
     order = validate_buy_request(Extraction.model_validate(state["extraction"]), catalog)
-    log.info("validate_order: user=%s items=%s unclear=%s", state["user_id"],
-             [(i.product_id, i.quantity) for i in order.items], _short(order.unclear or "-"))
-    done = {"extraction": None, "catalog": None}
+    done = {
+        "extraction": None, "catalog": None,
+        **_log("validate_order", "user=%s items=%s unclear=%s", state["user_id"],
+               [(i.product_id, i.quantity) for i in order.items], _short(order.unclear or "-")),
+    }
 
     if state.get("order"):  # a correction to an order that is waiting for confirmation
         if not order.items:  # couldn't understand the change: keep the old order and ask again
@@ -90,10 +115,6 @@ def validate_order_node(state: GraphState) -> Command:
         reply = order.unclear or "Sorry, I couldn't find any products in your message."
         return Command(goto=END, update={**done, "reply": reply})
     return Command(goto="confirm_order", update={**done, "order": order.model_dump()})
-
-
-YES = {"yes", "y", "ok", "okay", "confirm", "sure", "yep", "yeah"}
-CANCEL = {"no", "n", "cancel", "stop", "nope"}
 
 
 def confirm_order_node(state: GraphState) -> GraphState:
@@ -111,34 +132,49 @@ def confirm_order_node(state: GraphState) -> GraphState:
     return {"answer": interrupt(question)}
 
 
-async def handle_answer_node(state: GraphState) -> Command:
-    """The customer's answer: yes -> place the order, cancel -> stop, anything else -> a change."""
+async def classify_answer_node(state: GraphState) -> GraphState:
+    """The LLM decides what the customer's answer means (nodes/answer_classification.py)."""
     order = BuyRequest.model_validate(state["order"])
-    answer = state["answer"]
-    word = re.sub(r"[^\w\s]", "", answer).strip().lower()
+    intent = await classify_answer(state["answer"], _order_lines(order))
+    return {"answer_intent": intent, **_log("classify_answer", "user=%s answer=%r -> %s",
+                                            state["user_id"], _short(state["answer"]), intent)}
 
-    if word in YES:
-        log.info("handle_answer: user=%s -> confirmed", state["user_id"])
-        return Command(goto="place_order")
-    if word in CANCEL:
-        log.info("handle_answer: user=%s -> cancelled", state["user_id"])
-        return Command(goto=END, update={"reply": "Order cancelled.", "order": None})
 
-    # Anything else is a correction: the LLM gets the current order + the change
+def cancel_order_node(state: GraphState) -> GraphState:
+    return {"reply": "Order cancelled.", "order": None, **_log("cancel_order", "user=%s", state["user_id"])}
+
+
+async def change_order_node(state: GraphState) -> GraphState:
+    """A correction: the LLM gets the current order + the change; validate_order checks the result."""
+    order = BuyRequest.model_validate(state["order"])
     catalog = await load_catalog()
-    extraction = await structure_buy_request(answer, catalog, current=order)
-    log.info("handle_answer: user=%s -> change %r, extracted=%s", state["user_id"], _short(answer),
-             [(i.product_id, i.amount, i.unit_word) for i in extraction.items])
-    return Command(goto="validate_order", update={
+    extraction = await structure_buy_request(state["answer"], catalog, current=order)
+    return {
         "extraction": extraction.model_dump(), "catalog": list(catalog.values()),
-    })
+        **_log("change_order", "user=%s change=%r extracted=%s", state["user_id"], _short(state["answer"]),
+               [(i.product_id, i.amount, i.unit_word) for i in extraction.items]),
+    }
+
+
+def answer_other_node(state: GraphState) -> GraphState:
+    """The answer wasn't about the order: drop the order and handle the message as a new request.
+
+    The message becomes `text`, and the graph goes back to classify (like a new message).
+    """
+    return {
+        "text": state["answer"], "order": None,
+        **_log("answer_other", "user=%s dropped the waiting order, new request %r",
+               state["user_id"], _short(state["answer"])),
+    }
 
 
 def place_order_node(state: GraphState) -> GraphState:
     order = BuyRequest.model_validate(state["order"])
     # TODO: create the order and reduce stock (needs a write tool on the MCP server)
-    log.info("place_order: user=%s items=%s", state["user_id"], [(i.product_id, i.quantity) for i in order.items])
-    return {"reply": f"Order confirmed:\n{_order_lines(order)}", "order": None}
+    return {
+        "reply": f"Order confirmed:\n{_order_lines(order)}", "order": None,
+        **_log("place_order", "user=%s items=%s", state["user_id"], [(i.product_id, i.quantity) for i in order.items]),
+    }
 
 
 # async def add_stock_node(state: GraphState) -> GraphState:
@@ -147,20 +183,25 @@ def place_order_node(state: GraphState) -> GraphState:
 
 def add_info_node(state: GraphState) -> GraphState:
     # TODO: add the information to the vector DB
-    return {"reply": f"[add_info] {state['text']}"}
+    return {"reply": f"[add_info] {state['text']}", **_log("add_info", "user=%s (not implemented)", state["user_id"])}
 
 
 def get_info_node(state: GraphState) -> GraphState:
-    return {"reply": respone_get_info(state["text"])}
+    reply = respone_get_info(state["text"])
+    return {"reply": reply, **_log("get_info", "user=%s reply=%r", state["user_id"], _short(reply))}
 
 
 async def stock_question_node(state: GraphState) -> GraphState:
-    return {"reply": await answer_stock_question(state["text"])}
+    reply = await answer_stock_question(state["text"])
+    return {"reply": reply, **_log("stock_question", "user=%s reply=%r", state["user_id"], _short(reply))}
 
 
 def deny_node(state: GraphState) -> GraphState:
-    log.warning("deny: user=%s is not an admin (request %s)", state["user_id"], state.get("request_type"))
-    return {"reply": "Sorry, only staff admins can do that."}
+    return {
+        "reply": "Sorry, only staff admins can do that.",
+        **_log("deny", "user=%s is not an admin (request %s)", state["user_id"], state.get("request_type"),
+               level=logging.WARNING),
+    }
 
 
 # ---------- graph ----------
@@ -177,7 +218,10 @@ def build_graph() -> StateGraph:
     graph.add_node("buy", buy_node)
     graph.add_node("validate_order", validate_order_node, destinations=("confirm_order", END))
     graph.add_node("confirm_order", confirm_order_node)
-    graph.add_node("handle_answer", handle_answer_node, destinations=("place_order", "validate_order", END))
+    graph.add_node("classify_answer", classify_answer_node)
+    graph.add_node("cancel_order", cancel_order_node)
+    graph.add_node("change_order", change_order_node)
+    graph.add_node("answer_other", answer_other_node)
     graph.add_node("place_order", place_order_node)
     # graph.add_node("add_stock", add_stock_node)
     graph.add_node("add_info", add_info_node)
@@ -191,7 +235,12 @@ def build_graph() -> StateGraph:
     for node in SIMPLE_HANDLERS:
         graph.add_edge(node, END)
     graph.add_edge("buy", "validate_order")
-    graph.add_edge("confirm_order", "handle_answer")
+    graph.add_edge("confirm_order", "classify_answer")
+    # route_answer returns the next node for the answer's intent
+    graph.add_conditional_edges("classify_answer", route_answer, list(ANSWER_ROUTES.values()))
+    graph.add_edge("cancel_order", END)
+    graph.add_edge("change_order", "validate_order")
+    graph.add_edge("answer_other", "classify")  # start over with the new message
     graph.add_edge("place_order", END)
 
     return graph

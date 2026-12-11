@@ -1,4 +1,4 @@
-"""Routing helpers for incoming requests."""
+"""Routing helpers (conditional edges) for the graph: incoming requests and order answers."""
 from sqlalchemy import select
 
 from database.models import Staff
@@ -27,3 +27,17 @@ def router_auth(state: dict) -> str:
     if request_type in ADMIN_ONLY and not is_admin(state["user_id"]):
         return "deny"
     return request_type
+
+
+# The customer's answer to "Your order: ... confirm?": intent -> next node
+ANSWER_ROUTES: dict[str, str] = {
+    "confirm": "place_order",
+    "cancel": "cancel_order",
+    "change": "change_order",
+    "other": "answer_other",
+}
+
+
+def route_answer(state: dict) -> str:
+    """Conditional edge after classify_answer: the node for the answer's intent."""
+    return ANSWER_ROUTES[state["answer_intent"]]
