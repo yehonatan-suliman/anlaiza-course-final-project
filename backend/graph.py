@@ -6,6 +6,7 @@ from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from nodes.buy_request_structure import structure_buy_request
 from nodes.request_classification import RequestType, classify_request
 from nodes.respone_get_info import respone_get_info
 from nodes.router import router_auth
@@ -25,9 +26,16 @@ def classify_node(state: GraphState) -> GraphState:
     return {"request_type": classify_request(state["text"]).request_type}
 
 
-def buy_node(state: GraphState) -> GraphState:
-    # TODO: search products and create the order
-    return {"reply": f"[buy] {state['text']}"}
+async def buy_node(state: GraphState) -> GraphState:
+    order = await structure_buy_request(state["text"])
+    parts = []
+    if order.items:
+        # TODO: look the products up and create the order
+        lines = [f"- {item.quantity:g} x {item.product_name} (id {item.product_id})" for item in order.items]
+        parts.append("Your order:\n" + "\n".join(lines))
+    if order.unclear:
+        parts.append(order.unclear)
+    return {"reply": "\n\n".join(parts) or "Sorry, I couldn't find any products in your message."}
 
 
 # async def add_stock_node(state: GraphState) -> GraphState:

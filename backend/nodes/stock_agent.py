@@ -70,26 +70,6 @@ async def _call(client: Client, name: str, args: dict) -> str:
         return f"Error: {e}"
     return "\n".join(block.text for block in result.content if hasattr(block, "text"))
 
-
-# def _read_tools(client: Client) -> list:
-#     """The MCP server's read-only tools, wrapped for the LangChain agent."""
-#     @tool
-#     async def search_stock(query: str) -> str:
-#         """Find products whose name or category contains the query."""
-#         return await _call(client, "search_stock", {"query": query})
-
-#     @tool
-#     async def get_stock_item(product_name: str) -> str:
-#         """Get one product's price, quantity and unit by its name."""
-#         return await _call(client, "get_stock_item", {"product_name": product_name})
-
-#     @tool
-#     async def list_stock(category: str | None = None) -> str:
-#         """List products, optionally only one category (Dairy, Bakery, Produce, Meat, Fish, Pantry, Drinks)."""
-#         return await _call(client, "list_stock", {"category": category})
-
-#     return [search_stock, get_stock_item, list_stock]
-
 async def answer_stock_question(text: str) -> str:
     """Answer availability / quantity / price questions with an agent over the MCP read tools."""
     # One MCP session (one server process) per request, shared by all tool calls
