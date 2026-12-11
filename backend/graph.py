@@ -113,7 +113,7 @@ def validate_order_node(state: GraphState) -> Command:
         if not order.items:  # couldn't understand the change: keep the old order and ask again
             current = BuyRequest.model_validate(state["order"])
             note = order.unclear or "I didn't understand the change."
-            order = current.model_copy(update={"unclear": f"{note} Answer 'yes', 'cancel', or the change."})
+            order = current.model_copy(update={"unclear": f"{note} Your order is still as below."})
     elif not order.items:  # a new order with nothing we could use
         reply = order.unclear or "Sorry, I couldn't find any products in your message."
         return Command(goto=END, update={**done, "reply": reply})
@@ -133,7 +133,12 @@ def confirm_order_node(state: GraphState) -> GraphState:
     question = f"Your order:\n{_order_lines(order)}"
     if order.unclear:
         question += f"\n\n{order.unclear}"
-    question += "\n\nReply 'yes' to confirm, 'cancel' to cancel, or write what to change."
+    question += (
+        "\n\nWhat would you like to do?\n"
+        "- Continue with the order as it is (reply 'continue')\n"
+        "- Add or change something (write what, e.g. 'add 2 hummus')\n"
+        "- Cancel the order (reply 'cancel')"
+    )
 
     return {"answer": interrupt(question)}
 

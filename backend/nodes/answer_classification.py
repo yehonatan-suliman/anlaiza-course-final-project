@@ -29,12 +29,14 @@ class AnswerClassification(BaseModel):
 
 _prompt = ChatPromptTemplate.from_messages([
     ("system", (
-        "A supermarket assistant showed a customer their order and asked them to confirm it, "
-        "cancel it, or say what to change. Classify the customer's answer into exactly one intent.\n"
+        "A supermarket assistant showed a customer their order and asked whether to continue "
+        "with the order as it is, add or change something, or cancel it. "
+        "Classify the customer's answer into exactly one intent.\n"
         "A question (about stock, prices, hours...) is 'other', even if it names a product, unless "
         "the customer explicitly asks to add, remove or replace something in the order.\n\n"
         "Examples:\n"
         "\"yes please\" -> confirm\n"
+        "\"continue as it is\" -> confirm\n"
         "\"looks good, go ahead\" -> confirm\n"
         "\"forget it\" -> cancel\n"
         "\"I don't want anything anymore\" -> cancel\n"
@@ -59,7 +61,7 @@ _llm = ChatOllama(
 _classifier = (_prompt | _llm.with_structured_output(AnswerClassification)).with_retry(stop_after_attempt=2)
 
 # Clear one-word answers: no need to ask the LLM
-_CONFIRM_WORDS = {"yes", "y", "ok", "okay", "confirm", "sure", "yep", "yeah"}
+_CONFIRM_WORDS = {"yes", "y", "ok", "okay", "confirm", "sure", "yep", "yeah", "continue"}
 _CANCEL_WORDS = {"no", "n", "cancel", "stop", "nope"}
 
 

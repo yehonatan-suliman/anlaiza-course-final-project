@@ -11,7 +11,6 @@
 """
 from __future__ import annotations
 
-import math
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
@@ -106,10 +105,9 @@ def _to_containers(item: ExtractedItem, product: dict) -> float | str:
     if abs(containers - round(containers)) < 1e-9 and round(containers) >= 1:
         return float(round(containers))
 
-    n = max(1, math.ceil(containers - 1e-9))
     return (
-        f"{product['name']} comes in {containers_word(product, 2)} of {container_size(product)}. "
-        f"Do you want {n:g} {containers_word(product, n)}?"
+        f"{product['name']} comes in {containers_word(product, 2)} of {container_size(product)}, "
+        f"so I left it out."
     )
 
 
@@ -126,7 +124,7 @@ def _stock_problem(product: dict, quantity: float) -> str | None:
         have = f"{available:g} kg"
     else:
         have = f"{available:g} {containers_word(product, available)}"
-    return f"We only have {have} of {product['name']} left. Do you want {have}?"
+    return f"We only have {have} of {product['name']} left, so I left it out."
 
 
 # ---------- validation ----------
