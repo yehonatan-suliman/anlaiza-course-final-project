@@ -1,9 +1,35 @@
-"""Turn the tools of a connected fastmcp Client into LangChain tools (works with mcp>=2)."""
+"""Helpers for the store's MCP server (mcp_server/server.py, started over stdio per client).
+
+- mcp_client(): a new client for the server.
+- load_catalog(): all products, by id.
+- get_mcp_tools(): turn the server's tools into LangChain tools (works with mcp>=2).
+"""
 import copy
+import json
 from typing import Any
 
 from fastmcp import Client
+from fastmcp.client.transports import PythonStdioTransport
 from langchain_core.tools import BaseTool, StructuredTool
+
+from my_init import ROOT_DIR
+
+MCP_SERVER = ROOT_DIR / "mcp_server" / "server.py"
+
+
+def mcp_client() -> Client:
+    """A client that starts the MCP server when opened (`async with mcp_client() as client:`)."""
+    return Client(PythonStdioTransport(MCP_SERVER))
+
+
+async def load_catalog() -> dict[int, dict]:
+    """All products from the MCP server, by id."""
+    async with mcp_client() as client:
+        result = await client.call_tool("list_stock", {})
+    data = result.structured_content or json.loads(result.content[0].text)
+    if isinstance(data, dict):  # fastmcp wraps list results as {"result": [...]}
+        data = data["result"]
+    return {p["id"]: p for p in data}
 
 
 async def get_mcp_tools(

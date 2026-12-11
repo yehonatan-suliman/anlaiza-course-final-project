@@ -20,7 +20,7 @@ async def on_message(message: discord.Message):
 
     async with message.channel.typing():
         try:
-            reply = await run_graph(message.author.id, message.content)
+            reply = await run_graph(message.author.id, message.content, message.channel.id)
         except Exception as e:
             reply = f"Error talking to the assistant: {e}"
 

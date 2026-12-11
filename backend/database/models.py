@@ -30,6 +30,6 @@ class Stock(Base):
     category: Mapped[str] = mapped_column(String(50))
     price: Mapped[Decimal] = mapped_column(Numeric(10, 2))  # price per container
     quantity: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=0)  # number of containers
-    container: Mapped[str] = mapped_column(String(20))  # e.g. carton, bottle, bag, loose
+    container: Mapped[str] = mapped_column(String(20))  # e.g. carton, bottle, bag, by_weight (no package, counted in kg)
     container_amount: Mapped[Decimal] = mapped_column(Numeric(10, 3))  # how much one container holds
     unit: Mapped[str] = mapped_column(String(20))  # unit of container_amount: liter, kg, g, unit

@@ -1,7 +1,7 @@
 """add stock container
 
 Each product is now counted in containers: quantity = how many containers,
-container = what it comes in (carton, bag, loose...), container_amount + unit = how much
+container = what it comes in (carton, bag, by_weight...), container_amount + unit = how much
 one container holds (e.g. 1 liter). price is per container.
 
 Revision ID: 7c3e1a9b5d20
@@ -29,13 +29,13 @@ stock_table = sa.table(
     sa.column("container_amount", sa.Numeric),
 )
 
-# name: (container, container_amount, unit). Loose items are sold by weight, 1 kg per "container".
+# name: (container, container_amount, unit). by_weight items have no package: 1 kg per "container".
 CONTAINERS = {
     "Milk 3%": ("carton", 1, "liter"),
     "Milk 1%": ("carton", 1, "liter"),
     "Oat milk": ("carton", 1, "liter"),
     "Cottage cheese 5%": ("cup", 250, "g"),
-    "Yellow cheese": ("loose", 1, "kg"),
+    "Yellow cheese": ("by_weight", 1, "kg"),
     "Greek yogurt": ("cup", 200, "g"),
     "Eggs L (12)": ("carton", 12, "unit"),
     "Butter": ("pack", 200, "g"),
@@ -44,16 +44,16 @@ CONTAINERS = {
     "Gluten-free bread": ("loaf", 500, "g"),
     "Pita (10)": ("bag", 10, "unit"),
     "Croissant": ("piece", 1, "unit"),
-    "Bananas": ("loose", 1, "kg"),
-    "Apples": ("loose", 1, "kg"),
-    "Tomatoes": ("loose", 1, "kg"),
-    "Cucumbers": ("loose", 1, "kg"),
-    "Avocado": ("loose", 1, "kg"),
-    "Potatoes": ("loose", 1, "kg"),
-    "Onions": ("loose", 1, "kg"),
-    "Chicken breast": ("loose", 1, "kg"),
-    "Ground beef": ("loose", 1, "kg"),
-    "Salmon fillet": ("loose", 1, "kg"),
+    "Bananas": ("by_weight", 1, "kg"),
+    "Apples": ("by_weight", 1, "kg"),
+    "Tomatoes": ("by_weight", 1, "kg"),
+    "Cucumbers": ("by_weight", 1, "kg"),
+    "Avocado": ("by_weight", 1, "kg"),
+    "Potatoes": ("by_weight", 1, "kg"),
+    "Onions": ("by_weight", 1, "kg"),
+    "Chicken breast": ("by_weight", 1, "kg"),
+    "Ground beef": ("by_weight", 1, "kg"),
+    "Salmon fillet": ("by_weight", 1, "kg"),
     "Rice 1kg": ("bag", 1, "kg"),
     "Pasta 500g": ("bag", 500, "g"),
     "Olive oil 1L": ("bottle", 1, "liter"),

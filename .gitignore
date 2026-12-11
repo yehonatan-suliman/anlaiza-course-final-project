@@ -18,6 +18,8 @@ __pycache__/
 !.env.example
 chroma_db/
 *.db
+*.db-wal
+*.db-shm
 
 # Editors / OS
 .vscode/

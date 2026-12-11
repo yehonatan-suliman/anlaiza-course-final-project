@@ -4,9 +4,11 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from pydantic import BaseModel
 
+from database.checkpointer import open_checkpointer
 from database.sql_db import init_db
 from database.vector_db import db
 from discord_bot import client
+from graph import init_graph
 from my_init import settings
 from utils.upload_data import build_references
 
@@ -23,16 +25,20 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(db.set_reference, texts, metadatas)
         print(f"Loaded {len(texts)} reference chunks into the vector DB")
 
-    # Start the Discord bot alongside the API, stop it on shutdown
-    task = None
-    if settings.discord_token:
-        task = asyncio.create_task(client.start(settings.discord_token))
-    else:
-        print("DISCORD_TOKEN not set - running API without the Discord bot")
-    yield
-    if task:
-        await client.close()
-        task.cancel()
+    # The checkpointer (paused orders) stays open while the app runs
+    async with open_checkpointer() as checkpointer:
+        init_graph(checkpointer)
+
+        # Start the Discord bot alongside the API, stop it on shutdown
+        task = None
+        if settings.discord_token:
+            task = asyncio.create_task(client.start(settings.discord_token))
+        else:
+            print("DISCORD_TOKEN not set - running API without the Discord bot")
+        yield
+        if task:
+            await client.close()
+            task.cancel()
 
 
 app = FastAPI(title="AI Business Assistant", lifespan=lifespan)
