@@ -31,7 +31,7 @@ def router_auth(state: dict) -> str:
 
 # The customer's answer to "Your order: ... confirm?": intent -> next node
 ANSWER_ROUTES: dict[str, str] = {
-    "confirm": "place_order",
+    "confirm": "confirm_buy",
     "cancel": "cancel_order",
     "change": "change_order",
     "other": "answer_other",

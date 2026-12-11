@@ -6,6 +6,8 @@
   ("2 milk", "2 cartons") or what's inside ("6 eggs", "500 g").
 - When it doesn't come out exact (6 eggs, cartons of 12), the customer gets a question
   instead of a guess.
+- There must be enough in stock (containers_in_stock from the catalog); if not, the item is
+  left out and the customer is told how much is left.
 """
 from __future__ import annotations
 
@@ -111,10 +113,27 @@ def _to_containers(item: ExtractedItem, product: dict) -> float | str:
     )
 
 
+# ---------- stock ----------
+
+def _stock_problem(product: dict, quantity: float) -> str | None:
+    """A message for the customer if there isn't enough stock for `quantity`, else None."""
+    available = product["containers_in_stock"]
+    if quantity <= available:
+        return None
+    if available <= 0:
+        return f"Sorry, {product['name']} is out of stock."
+    if product["container"] == "by_weight":
+        have = f"{available:g} kg"
+    else:
+        have = f"{available:g} {containers_word(product, available)}"
+    return f"We only have {have} of {product['name']} left. Do you want {have}?"
+
+
 # ---------- validation ----------
 
 def validate_buy_request(extraction: Extraction, catalog: dict[int, dict]) -> BuyRequest:
-    """Turn the LLM's extraction into a checked order: real products, quantities in containers."""
+    """Turn the LLM's extraction into a checked order: real products, quantities in containers,
+    and enough in stock. Items that fail a check are left out and explained in `unclear`."""
     items, notes, unknown = [], [], []
     for item in extraction.items:
         product = catalog.get(item.product_id)
@@ -124,6 +143,8 @@ def validate_buy_request(extraction: Extraction, catalog: dict[int, dict]) -> Bu
         quantity = _to_containers(item, product)
         if isinstance(quantity, str):
             notes.append(quantity)
+        elif problem := _stock_problem(product, quantity):
+            notes.append(problem)
         else:
             # The name comes from the catalog, not from the LLM
             items.append(OrderItem(product_id=product["id"], product_name=product["name"], quantity=quantity))

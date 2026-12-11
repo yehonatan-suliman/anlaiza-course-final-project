@@ -1,18 +1,22 @@
 """LangGraph flow: classify the request -> router_auth picks the handler (or deny).
 
     START -> classify -?router_auth?-> add_stock | add_info | get_info | stock_question | deny -> END
-                                    -> buy -> validate_order -> confirm_order (pauses for the answer)
-                                                    ^                 |
-                                                    |           classify_answer (LLM: intent)
-                                                    |                 |
-                                                    |          ?route_answer?
-                                                    |   confirm -> place_order -> END
+                                    -> buy -> validate_order -(no problems)-> confirm_buy -> END
+                                                    ^         |
+                                                    |    (problems) -> confirm_order (pauses for the answer)
+                                                    |                       |
+                                                    |               classify_answer (LLM: intent)
+                                                    |                       |
+                                                    |                ?route_answer?
+                                                    |   confirm -> confirm_buy -> END
                                                     |   cancel  -> cancel_order -> END
                                                     +-- change  -> change_order
                                                         other   -> answer_other (drops the order) -> classify
 
 buy / change_order: the LLM structures the customer's text (nodes/buy_request_structure.py).
 validate_order: code checks it against the catalog and converts amounts (nodes/buy_request_validation.py).
+  The customer is only asked to confirm when there is a problem (order.unclear); otherwise the
+  order goes straight to confirm_buy (nodes/confirm_buy.py).
 
 Human in the loop: confirm_order only calls interrupt(), which pauses the graph and saves it with
 the checkpointer (SQL, see database/checkpointer.py). The customer's next message in the same
@@ -31,6 +35,7 @@ from langgraph.types import Command, interrupt
 from nodes.answer_classification import AnswerIntent, classify_answer
 from nodes.buy_request_structure import Extraction, structure_buy_request
 from nodes.buy_request_validation import BuyRequest, validate_buy_request
+from nodes.confirm_buy import confirm_buy
 from nodes.request_classification import RequestType, classify_request
 from nodes.respone_get_info import respone_get_info
 from nodes.router import ANSWER_ROUTES, route_answer, router_auth
@@ -109,12 +114,13 @@ def validate_order_node(state: GraphState) -> Command:
             current = BuyRequest.model_validate(state["order"])
             note = order.unclear or "I didn't understand the change."
             order = current.model_copy(update={"unclear": f"{note} Answer 'yes', 'cancel', or the change."})
-        return Command(goto="confirm_order", update={**done, "order": order.model_dump()})
-
-    if not order.items:  # a new order with nothing we could use
+    elif not order.items:  # a new order with nothing we could use
         reply = order.unclear or "Sorry, I couldn't find any products in your message."
         return Command(goto=END, update={**done, "reply": reply})
-    return Command(goto="confirm_order", update={**done, "order": order.model_dump()})
+
+    # Ask the customer only when something is wrong (a question for them in `unclear`)
+    next_node = "confirm_order" if order.unclear else "confirm_buy"
+    return Command(goto=next_node, update={**done, "order": order.model_dump()})
 
 
 def confirm_order_node(state: GraphState) -> GraphState:
@@ -168,12 +174,12 @@ def answer_other_node(state: GraphState) -> GraphState:
     }
 
 
-def place_order_node(state: GraphState) -> GraphState:
-    order = BuyRequest.model_validate(state["order"])
-    # TODO: create the order and reduce stock (needs a write tool on the MCP server)
+def confirm_buy_node(state: GraphState) -> GraphState:
+    """The order is final: no problems, or the customer said yes (nodes/confirm_buy.py)."""
+    order = confirm_buy(BuyRequest.model_validate(state["order"]))
     return {
         "reply": f"Order confirmed:\n{_order_lines(order)}", "order": None,
-        **_log("place_order", "user=%s items=%s", state["user_id"], [(i.product_id, i.quantity) for i in order.items]),
+        **_log("confirm_buy", "user=%s items=%s", state["user_id"], [(i.product_id, i.quantity) for i in order.items]),
     }
 
 
@@ -216,13 +222,13 @@ def build_graph() -> StateGraph:
 
     graph.add_node("classify", classify_node)
     graph.add_node("buy", buy_node)
-    graph.add_node("validate_order", validate_order_node, destinations=("confirm_order", END))
+    graph.add_node("validate_order", validate_order_node, destinations=("confirm_order", "confirm_buy", END))
     graph.add_node("confirm_order", confirm_order_node)
     graph.add_node("classify_answer", classify_answer_node)
     graph.add_node("cancel_order", cancel_order_node)
     graph.add_node("change_order", change_order_node)
     graph.add_node("answer_other", answer_other_node)
-    graph.add_node("place_order", place_order_node)
+    graph.add_node("confirm_buy", confirm_buy_node)
     # graph.add_node("add_stock", add_stock_node)
     graph.add_node("add_info", add_info_node)
     graph.add_node("get_info", get_info_node)
@@ -241,7 +247,7 @@ def build_graph() -> StateGraph:
     graph.add_edge("cancel_order", END)
     graph.add_edge("change_order", "validate_order")
     graph.add_edge("answer_other", "classify")  # start over with the new message
-    graph.add_edge("place_order", END)
+    graph.add_edge("confirm_buy", END)
 
     return graph
 
