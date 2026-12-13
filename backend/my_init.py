@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     sql_db_name: str = "store"
     sqlite_path: Path = ROOT_DIR / "store.db"
 
+    # Redis: the active interaction (graph run) of each customer (database/interaction_store.py)
+    redis_url: str = "redis://localhost:6379/0"
+    redis_interaction_ttl: int = 24 * 3600  # seconds until an abandoned interaction is forgotten
+
     @property
     def sql_url(self) -> str:
         if self.sql_host:

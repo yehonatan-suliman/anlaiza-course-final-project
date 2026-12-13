@@ -32,6 +32,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from database import interaction_store
 from nodes.answer_classification import AnswerIntent, classify_answer
 from nodes.buy_request_structure import Extraction, structure_buy_request
 from nodes.buy_request_validation import BuyRequest, validate_buy_request
@@ -289,12 +290,6 @@ def init_graph(checkpointer: BaseCheckpointSaver) -> None:
     app_graph = build_graph().compile(checkpointer=checkpointer)
 
 
-# The interaction (graph run) each customer is in now, per channel: "channel:user" -> interaction id.
-# Typed messages go to this interaction. In memory only: after a restart a typed message starts
-# a new interaction, but buttons still resume theirs (the id is in the button's custom_id).
-_active_interaction: dict[str, str] = {}
-
-
 def _new_interaction_id() -> str:
     return uuid.uuid4().hex
 
@@ -320,7 +315,8 @@ async def run_graph(
         raise RuntimeError("Graph not initialised: call init_graph(checkpointer) at startup.")
 
     base = f"{channel_id}:{user_id}" if channel_id is not None else str(user_id)
-    iid = interaction_id or _active_interaction.get(base)
+    # the customer's active interaction is kept in Redis (database/interaction_store.py)
+    iid = interaction_id or await interaction_store.get_active(base)
 
     resume = False
     if iid:
@@ -347,10 +343,9 @@ async def run_graph(
     elapsed = time.perf_counter() - start
     if result.get("__interrupt__"):  # paused again: the question for the customer
         log.info("run paused (waiting for the customer): thread=%s in %.1fs", thread_id, elapsed)
-        _active_interaction[base] = iid
+        await interaction_store.set_active(base, iid)
         value = result["__interrupt__"][0].value
         return {**value, "interaction_id": iid} if isinstance(value, dict) else value
     log.info("run done: thread=%s in %.1fs reply=%r", thread_id, elapsed, _short(result["reply"]))
-    if _active_interaction.get(base) == iid:  # the run ended: the next message starts a new one
-        del _active_interaction[base]
+    await interaction_store.clear_active(base, iid)  # the run ended: the next message starts a new one
     return result["reply"]
