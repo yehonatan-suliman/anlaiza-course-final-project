@@ -1,6 +1,6 @@
 """LangGraph flow: classify the request -> router_auth picks the handler (or deny).
 
-    START -> classify -?router_auth?-> add_stock | add_info | get_info | stock_question | deny -> END
+    START -> classify -?router_auth?-> add_info | get_info | stock_question | deny -> END
                                     -> buy -> validate_order -> calculate_price -> confirm_order (pauses for the answer)
                                                     ^                                       |
                                                     |                               classify_answer (LLM: intent)
@@ -10,6 +10,10 @@
                                                     |   cancel  -> cancel_order -> END
                                                     +-- change  -> change_order
                                                         other   -> answer_other (drops the order) -> classify
+
+add_stock (admins) -> validate_stock -> stock_confirm (Confirm/Cancel buttons) -> add_stock_done | cancel_order -> END
+  The same as buy, but the opposite at the end: no price/payment, and the items are ADDED to
+  the stock (nodes/confirm_add_stock.py).
 
 buy / change_order: the LLM structures the customer's text (nodes/buy_request_structure.py).
 validate_order: code checks it against the catalog and converts amounts (nodes/buy_request_validation.py).
@@ -34,8 +38,9 @@ from langgraph.types import Command, interrupt
 
 from database import interaction_store
 from nodes.answer_classification import AnswerIntent, classify_answer
-from nodes.buy_request_structure import Extraction, structure_buy_request
+from nodes.buy_request_structure import Extraction, structure_buy_request, structure_stock_request
 from nodes.buy_request_validation import BuyRequest, validate_buy_request
+from nodes.confirm_add_stock import confirm_add_stock, stock_confirm_node, stock_lines
 from nodes.confirm_buy import OutOfStockError, confirm_buy, payment_node
 from nodes.order_price import PricedOrder, price_order
 from nodes.request_classification import RequestType, classify_request
@@ -215,8 +220,40 @@ def confirm_buy_node(state: GraphState) -> GraphState:
     }
 
 
-# async def add_stock_node(state: GraphState) -> GraphState:
-#     return {"reply": await update_stock(state["text"], state["user_id"])}
+async def add_stock_node(state: GraphState) -> GraphState:
+    """add_stock step 1: the LLM structures what the staff member received (like buy_node)."""
+    catalog = await load_catalog()
+    extraction = await structure_stock_request(state["text"], catalog)
+    return {
+        "extraction": extraction.model_dump(), "catalog": list(catalog.values()), "order": None,
+        **_log("add_stock", "user=%s extracted=%s", state["user_id"],
+               [(i.product_id, i.amount, i.unit_word) for i in extraction.items]),
+    }
+
+
+def validate_stock_node(state: GraphState) -> Command:
+    """add_stock step 2: the same checks as validate_order, without the 'enough in stock' check."""
+    catalog = {p["id"]: p for p in state["catalog"]}
+    order = validate_buy_request(Extraction.model_validate(state["extraction"]), catalog, check_stock=False)
+    done = {
+        "extraction": None, "catalog": None,
+        **_log("validate_stock", "user=%s items=%s unclear=%s", state["user_id"],
+               [(i.product_id, i.quantity) for i in order.items], _short(order.unclear or "-")),
+    }
+    if not order.items:
+        reply = order.unclear or "Sorry, I couldn't find any products to add in your message."
+        return Command(goto=END, update={**done, "reply": reply})
+    return Command(goto="stock_confirm", update={**done, "order": order.model_dump()})
+
+
+def add_stock_done_node(state: GraphState) -> GraphState:
+    """add_stock last step (the opposite of confirm_buy): adds the items to the stock."""
+    order = confirm_add_stock(BuyRequest.model_validate(state["order"]))
+    return {
+        "reply": f"Added to the stock:\n{stock_lines(order)}", "order": None,
+        **_log("add_stock_done", "user=%s items=%s", state["user_id"],
+               [(i.product_id, i.quantity) for i in order.items]),
+    }
 
 
 def add_info_node(state: GraphState) -> GraphState:
@@ -244,7 +281,7 @@ def deny_node(state: GraphState) -> GraphState:
 
 # ---------- graph ----------
 
-HANDLERS = ("buy", "add_info", "get_info", "stock_question", "deny")
+HANDLERS = ("buy", "add_stock", "add_info", "get_info", "stock_question", "deny")
 # Handlers that end the run directly (buy goes on to validate_order)
 SIMPLE_HANDLERS = ("add_info", "get_info", "stock_question", "deny")
 
@@ -263,7 +300,10 @@ def build_graph() -> StateGraph:
     graph.add_node("answer_other", answer_other_node)
     graph.add_node("payment", payment_node, destinations=("confirm_buy", "cancel_order", "payment"))
     graph.add_node("confirm_buy", confirm_buy_node)
-    # graph.add_node("add_stock", add_stock_node)
+    graph.add_node("add_stock", add_stock_node)
+    graph.add_node("validate_stock", validate_stock_node, destinations=("stock_confirm", END))
+    graph.add_node("stock_confirm", stock_confirm_node, destinations=("add_stock_done", "cancel_order", "stock_confirm"))
+    graph.add_node("add_stock_done", add_stock_done_node)
     graph.add_node("add_info", add_info_node)
     graph.add_node("get_info", get_info_node)
     graph.add_node("stock_question", stock_question_node)
@@ -283,6 +323,8 @@ def build_graph() -> StateGraph:
     graph.add_edge("change_order", "validate_order")
     graph.add_edge("answer_other", "classify")  # start over with the new message
     graph.add_edge("confirm_buy", END)
+    graph.add_edge("add_stock", "validate_stock")
+    graph.add_edge("add_stock_done", END)
 
     return graph
 

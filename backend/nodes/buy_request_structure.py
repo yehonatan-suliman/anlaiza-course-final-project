@@ -37,8 +37,7 @@ class Extraction(BaseModel):
     ))
 
 
-_prompt = ChatPromptTemplate.from_messages([
-    ("system", (
+_SYSTEM = (
         "Extract the products a supermarket customer wants to buy. The customer may list "
         "MANY products in one message: return one item for EACH product, in the order written. "
         "Match every product to the catalog below and give its id and its catalog name. "
@@ -59,9 +58,21 @@ _prompt = ChatPromptTemplate.from_messages([
         "Example unclear: \"Which milk do you want: Milk 3%, Milk 1% or Oat milk? "
         "Also, we don't sell pizza.\"\n\n"
         "Catalog (id: name, container):\n{catalog}"
-    )),
-    ("human", "{text}"),
-])
+)
+_prompt = ChatPromptTemplate.from_messages([("system", _SYSTEM), ("human", "{text}")])
+
+# add_stock: the same extraction, but a staff member lists products the store RECEIVED
+_STOCK_SYSTEM = (
+    _SYSTEM.replace("a supermarket customer wants to buy", "a supermarket staff member received and "
+                    "wants to ADD to the stock")
+    .replace("The customer may", "The staff member may")
+    .replace("don't answer the customer", "don't answer the staff member")
+    .replace("what the customer should clarify", "what the staff member should clarify")
+    .replace("TO the customer", "TO the staff member")
+    .replace("If no number is given use 1.", "If no number is given use 1. Amounts are what arrived "
+             "(e.g. 'we received 30 kg bananas' -> amount 30, unit_word 'kg').")
+)
+_stock_prompt = ChatPromptTemplate.from_messages([("system", _STOCK_SYSTEM), ("human", "{text}")])
 
 _llm = ChatOllama(
     model=settings.llm_model,
@@ -71,6 +82,7 @@ _llm = ChatOllama(
 
 # One retry: a small local model occasionally returns output that doesn't match the schema
 _extract_order = (_prompt | _llm.with_structured_output(Extraction)).with_retry(stop_after_attempt=2)
+_extract_stock = (_stock_prompt | _llm.with_structured_output(Extraction)).with_retry(stop_after_attempt=2)
 
 
 def _catalog_text(catalog: dict[int, dict]) -> str:
@@ -103,3 +115,11 @@ async def structure_buy_request(text: str, catalog: dict[int, dict], current: Bu
         return await _extract_order.ainvoke({"text": text, "catalog": _catalog_text(catalog)})
     except Exception:
         return Extraction(unclear="I couldn't understand your order. Try e.g. '2 milk 3% and 1 kg bananas'.")
+
+
+async def structure_stock_request(text: str, catalog: dict[int, dict]) -> Extraction:
+    """add_stock: the products a staff member wants to add to the stock (not checked yet)."""
+    try:
+        return await _extract_stock.ainvoke({"text": text, "catalog": _catalog_text(catalog)})
+    except Exception:
+        return Extraction(unclear="I couldn't understand what to add. Try e.g. '20 cartons of milk 3% and 30 kg bananas'.")

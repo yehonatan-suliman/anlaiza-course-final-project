@@ -1,0 +1,50 @@
+"""add_stock, last steps: the staff member confirms with a button, then the stock is increased.
+
+The opposite of confirm_buy.py: the same structured + validated items, but added to the stock.
+
+stock_confirm_node (graph node): pauses with interrupt({"question": ..., "buttons": [...]}); the Discord
+  bot shows Confirm / Cancel buttons, and a click resumes the graph with {"button": ...}.
+confirm_add_stock: adds every item to the stock table, all in one transaction.
+"""
+from decimal import Decimal
+
+from langgraph.types import Command, interrupt
+from sqlalchemy import update
+
+from database.models import Stock
+from database.sql_db import SessionLocal
+from nodes.buy_request_validation import BuyRequest
+
+BUTTONS = ["confirm", "cancel"]
+
+
+def stock_lines(order: BuyRequest) -> str:
+    return "\n".join(f"- {item.quantity:g} x {item.product_name}" for item in order.items)
+
+
+def stock_confirm_node(state: dict) -> Command:
+    """Pause until the staff member clicks Confirm or Cancel. No side effects (re-run on resume)."""
+    order = BuyRequest.model_validate(state["order"])
+    question = f"Add to the stock:\n{stock_lines(order)}"
+    if order.unclear:
+        question += f"\n\n{order.unclear}"
+    answer = interrupt({"question": question, "buttons": BUTTONS})
+
+    button = answer.get("button") if isinstance(answer, dict) else None
+    if button == "confirm":
+        return Command(goto="add_stock_done")
+    if button == "cancel":
+        return Command(goto="cancel_order")
+    return Command(goto="stock_confirm")  # not a click: ask again
+
+
+def confirm_add_stock(order: BuyRequest) -> BuyRequest:
+    """Add every item to the stock table, all or nothing (one transaction)."""
+    with SessionLocal() as session, session.begin():
+        for item in order.items:
+            session.execute(
+                update(Stock)
+                .where(Stock.id == item.product_id)
+                .values(quantity=Stock.quantity + Decimal(str(item.quantity)))
+            )
+    return order

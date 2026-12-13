@@ -13,7 +13,7 @@ client = discord.Client(intents=intents)
 # so buttons keep working after the bot restarts (the graph is saved by the checkpointer).
 
 BUTTON_PREFIX = "btn"
-_STYLES = {"pay": discord.ButtonStyle.success, "cancel": discord.ButtonStyle.danger}
+_STYLES = {"pay": discord.ButtonStyle.success, "confirm": discord.ButtonStyle.success, "cancel": discord.ButtonStyle.danger}
 
 
 def make_custom_id(button: str, user_id: int, interaction_id: str) -> str:

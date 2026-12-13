@@ -129,9 +129,9 @@ def _stock_problem(product: dict, quantity: float) -> str | None:
 
 # ---------- validation ----------
 
-def validate_buy_request(extraction: Extraction, catalog: dict[int, dict]) -> BuyRequest:
+def validate_buy_request(extraction: Extraction, catalog: dict[int, dict], check_stock: bool = True) -> BuyRequest:
     """Turn the LLM's extraction into a checked order: real products, quantities in containers,
-    and enough in stock. Items that fail a check are left out and explained in `unclear`."""
+    and enough in stock (unless check_stock=False, for add_stock). Items that fail a check are left out and explained in `unclear`."""
     items, notes, unknown = [], [], []
     for item in extraction.items:
         product = catalog.get(item.product_id)
@@ -141,7 +141,7 @@ def validate_buy_request(extraction: Extraction, catalog: dict[int, dict]) -> Bu
         quantity = _to_containers(item, product)
         if isinstance(quantity, str):
             notes.append(quantity)
-        elif problem := _stock_problem(product, quantity):
+        elif check_stock and (problem := _stock_problem(product, quantity)):
             notes.append(problem)
         else:
             # The name comes from the catalog, not from the LLM
