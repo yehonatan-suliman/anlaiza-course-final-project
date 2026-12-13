@@ -35,10 +35,12 @@ async def lifespan(app: FastAPI):
             task = asyncio.create_task(client.start(settings.discord_token))
         else:
             print("DISCORD_TOKEN not set - running API without the Discord bot")
-        yield
-        if task:
-            await client.close()
-            task.cancel()
+        try:
+            yield
+        finally:  # runs even when shutdown cancels the lifespan (Ctrl+C, reload)
+            if task:
+                await client.close()  # stops the heartbeat thread before the loop closes
+                task.cancel()
 
 
 app = FastAPI(title="AI Business Assistant", lifespan=lifespan)
