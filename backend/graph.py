@@ -36,7 +36,7 @@ from database import interaction_store
 from nodes.answer_classification import AnswerIntent, classify_answer
 from nodes.buy_request_structure import Extraction, structure_buy_request
 from nodes.buy_request_validation import BuyRequest, validate_buy_request
-from nodes.confirm_buy import confirm_buy, payment_node
+from nodes.confirm_buy import OutOfStockError, confirm_buy, payment_node
 from nodes.order_price import PricedOrder, price_order
 from nodes.request_classification import RequestType, classify_request
 from nodes.respone_get_info import respone_get_info
@@ -201,8 +201,13 @@ def answer_other_node(state: GraphState) -> GraphState:
 
 
 def confirm_buy_node(state: GraphState) -> GraphState:
-    """The order is final: the customer's answer was 'confirm' (nodes/confirm_buy.py)."""
-    order = confirm_buy(PricedOrder.model_validate(state["order"]))
+    """The order is final: the customer clicked Pay. Removes the items from the stock
+    (nodes/confirm_buy.py); if something ran out meanwhile, nothing is taken."""
+    try:
+        order = confirm_buy(PricedOrder.model_validate(state["order"]))
+    except OutOfStockError as e:
+        return {"reply": str(e), "order": None,
+                **_log("confirm_buy", "user=%s out of stock: %s", state["user_id"], e, level=logging.WARNING)}
     return {
         "reply": f"Order confirmed:\n{_order_lines(order)}", "order": None,
         **_log("confirm_buy", "user=%s items=%s total=%.2f", state["user_id"],
