@@ -6,7 +6,7 @@
                                                     |                               classify_answer (LLM: intent)
                                                     |                                       |
                                                     |                                ?route_answer?
-                                                    |   confirm -> confirm_buy -> END
+                                                    |   confirm -> payment (Pay/Cancel buttons) -> confirm_buy | cancel_order -> END
                                                     |   cancel  -> cancel_order -> END
                                                     +-- change  -> change_order
                                                         other   -> answer_other (drops the order) -> classify
@@ -24,6 +24,7 @@ channel resumes it instead of starting a new run (see run_graph).
 import logging
 import operator
 import time
+import uuid
 from datetime import datetime
 from typing import Annotated, TypedDict
 
@@ -34,7 +35,7 @@ from langgraph.types import Command, interrupt
 from nodes.answer_classification import AnswerIntent, classify_answer
 from nodes.buy_request_structure import Extraction, structure_buy_request
 from nodes.buy_request_validation import BuyRequest, validate_buy_request
-from nodes.confirm_buy import confirm_buy
+from nodes.confirm_buy import confirm_buy, payment_node
 from nodes.order_price import PricedOrder, price_order
 from nodes.request_classification import RequestType, classify_request
 from nodes.respone_get_info import respone_get_info
@@ -254,6 +255,7 @@ def build_graph() -> StateGraph:
     graph.add_node("cancel_order", cancel_order_node)
     graph.add_node("change_order", change_order_node)
     graph.add_node("answer_other", answer_other_node)
+    graph.add_node("payment", payment_node, destinations=("confirm_buy", "cancel_order", "payment"))
     graph.add_node("confirm_buy", confirm_buy_node)
     # graph.add_node("add_stock", add_stock_node)
     graph.add_node("add_info", add_info_node)
@@ -287,22 +289,51 @@ def init_graph(checkpointer: BaseCheckpointSaver) -> None:
     app_graph = build_graph().compile(checkpointer=checkpointer)
 
 
-async def run_graph(user_id: str | int, text: str, channel_id: str | int | None = None) -> str:
+# The interaction (graph run) each customer is in now, per channel: "channel:user" -> interaction id.
+# Typed messages go to this interaction. In memory only: after a restart a typed message starts
+# a new interaction, but buttons still resume theirs (the id is in the button's custom_id).
+_active_interaction: dict[str, str] = {}
+
+
+def _new_interaction_id() -> str:
+    return uuid.uuid4().hex
+
+
+async def run_graph(
+    user_id: str | int,
+    text: str | dict,
+    channel_id: str | int | None = None,
+    interaction_id: str | None = None,
+) -> str | dict:
     """Run the flow for one message and return the reply text.
 
-    Each customer has one conversation per channel (thread_id = channel:user), so a pending
-    order is only answered by the same customer in the same channel. If that conversation is
-    paused (an order waiting for confirmation), the message resumes it.
+    When the graph pauses, returns the interrupt value instead, with the interaction id added
+    (payment_node gives {"question": ..., "buttons": [...], "interaction_id": ...}).
+    text may be {"button": "pay"|"cancel"}: a button click, which resumes the paused graph.
+
+    Interactions: every graph run gets its own interaction id, generated when the run starts
+    (thread_id = channel:user:interaction). A typed message continues the customer's active
+    interaction while it is paused; once the graph ends, the next message starts a new one.
+    A button click passes interaction_id (from its custom_id) to resume exactly that one.
     """
     if app_graph is None:
         raise RuntimeError("Graph not initialised: call init_graph(checkpointer) at startup.")
 
-    thread_id = f"{channel_id}:{user_id}" if channel_id is not None else str(user_id)
+    base = f"{channel_id}:{user_id}" if channel_id is not None else str(user_id)
+    iid = interaction_id or _active_interaction.get(base)
+
+    resume = False
+    if iid:
+        config = {"configurable": {"thread_id": f"{base}:{iid}"}}
+        resume = bool((await app_graph.aget_state(config)).interrupts)
+    if not resume:
+        if isinstance(text, dict):  # a button click, but that interaction is no longer waiting
+            return "This order is no longer waiting for an answer."
+        iid = _new_interaction_id()  # a new graph run: a new interaction
+    thread_id = f"{base}:{iid}"
     config = {"configurable": {"thread_id": thread_id}}
 
     start = time.perf_counter()
-    snapshot = await app_graph.aget_state(config)
-    resume = bool(snapshot.interrupts)
     log.info("run %s: thread=%s text=%r", "resume" if resume else "start", thread_id, _short(text))
     try:
         if resume:
@@ -316,6 +347,10 @@ async def run_graph(user_id: str | int, text: str, channel_id: str | int | None 
     elapsed = time.perf_counter() - start
     if result.get("__interrupt__"):  # paused again: the question for the customer
         log.info("run paused (waiting for the customer): thread=%s in %.1fs", thread_id, elapsed)
-        return result["__interrupt__"][0].value
+        _active_interaction[base] = iid
+        value = result["__interrupt__"][0].value
+        return {**value, "interaction_id": iid} if isinstance(value, dict) else value
     log.info("run done: thread=%s in %.1fs reply=%r", thread_id, elapsed, _short(result["reply"]))
+    if _active_interaction.get(base) == iid:  # the run ended: the next message starts a new one
+        del _active_interaction[base]
     return result["reply"]
