@@ -1,13 +1,11 @@
 """LangGraph flow: classify the request -> router_auth picks the handler (or deny).
 
     START -> classify -?router_auth?-> add_stock | add_info | get_info | stock_question | deny -> END
-                                    -> buy -> validate_order -(no problems)-> confirm_buy -> END
-                                                    ^         |
-                                                    |    (problems) -> confirm_order (pauses for the answer)
-                                                    |                       |
-                                                    |               classify_answer (LLM: intent)
-                                                    |                       |
-                                                    |                ?route_answer?
+                                    -> buy -> validate_order -> calculate_price -> confirm_order (pauses for the answer)
+                                                    ^                                       |
+                                                    |                               classify_answer (LLM: intent)
+                                                    |                                       |
+                                                    |                                ?route_answer?
                                                     |   confirm -> confirm_buy -> END
                                                     |   cancel  -> cancel_order -> END
                                                     +-- change  -> change_order
@@ -15,8 +13,9 @@
 
 buy / change_order: the LLM structures the customer's text (nodes/buy_request_structure.py).
 validate_order: code checks it against the catalog and converts amounts (nodes/buy_request_validation.py).
-  The customer is only asked to confirm when there is a problem (order.unclear); otherwise the
-  order goes straight to confirm_buy (nodes/confirm_buy.py).
+calculate_price: the price of every product and the total (nodes/order_price.py).
+confirm_order: the customer always sees the priced order; it is only bought (confirm_buy,
+  nodes/confirm_buy.py) when classify_answer says their answer is 'confirm'.
 
 Human in the loop: confirm_order only calls interrupt(), which pauses the graph and saves it with
 the checkpointer (SQL, see database/checkpointer.py). The customer's next message in the same
@@ -36,6 +35,7 @@ from nodes.answer_classification import AnswerIntent, classify_answer
 from nodes.buy_request_structure import Extraction, structure_buy_request
 from nodes.buy_request_validation import BuyRequest, validate_buy_request
 from nodes.confirm_buy import confirm_buy
+from nodes.order_price import PricedOrder, price_order
 from nodes.request_classification import RequestType, classify_request
 from nodes.respone_get_info import respone_get_info
 from nodes.router import ANSWER_ROUTES, route_answer, router_auth
@@ -66,7 +66,7 @@ class GraphState(TypedDict, total=False):
     text: str
     request_type: RequestType
     reply: str
-    order: dict | None  # BuyRequest.model_dump(): the validated order waiting for confirmation
+    order: dict | None  # the order: BuyRequest after validate_order, PricedOrder after calculate_price
     extraction: dict | None  # Extraction.model_dump(): the LLM's output, not validated yet
     catalog: list[dict] | None  # products the extraction was made with (validated against the same)
     answer: str         # the customer's answer to the confirmation question
@@ -84,7 +84,16 @@ def classify_node(state: GraphState) -> GraphState:
 
 
 def _order_lines(order: BuyRequest) -> str:
-    return "\n".join(f"- {item.quantity:g} x {item.product_name}" for item in order.items)
+    """The order for the customer; with prices and the total once calculate_price has run."""
+    if not isinstance(order, PricedOrder):
+        return "\n".join(f"- {item.quantity:g} x {item.product_name}" for item in order.items)
+    lines = []
+    for item in order.items:
+        amount = f"{item.quantity:g} kg" if item.price_unit == "kg" else f"{item.quantity:g} x"
+        lines.append(f"- {amount} {item.product_name}: {item.unit_price:.2f} NIS / {item.price_unit}"
+                     f" = {item.line_total:.2f} NIS")
+    lines.append(f"Total: {order.total:.2f} NIS")
+    return "\n".join(lines)
 
 
 async def buy_node(state: GraphState) -> GraphState:
@@ -104,7 +113,7 @@ def validate_order_node(state: GraphState) -> Command:
     catalog = {p["id"]: p for p in state["catalog"]}
     order = validate_buy_request(Extraction.model_validate(state["extraction"]), catalog)
     done = {
-        "extraction": None, "catalog": None,
+        "extraction": None,
         **_log("validate_order", "user=%s items=%s unclear=%s", state["user_id"],
                [(i.product_id, i.quantity) for i in order.items], _short(order.unclear or "-")),
     }
@@ -116,11 +125,21 @@ def validate_order_node(state: GraphState) -> Command:
             order = current.model_copy(update={"unclear": f"{note} Your order is still as below."})
     elif not order.items:  # a new order with nothing we could use
         reply = order.unclear or "Sorry, I couldn't find any products in your message."
-        return Command(goto=END, update={**done, "reply": reply})
+        return Command(goto=END, update={**done, "catalog": None, "reply": reply})
 
-    # Ask the customer only when something is wrong (a question for them in `unclear`)
-    next_node = "confirm_order" if order.unclear else "confirm_buy"
-    return Command(goto=next_node, update={**done, "order": order.model_dump()})
+    return Command(goto="calculate_price", update={**done, "order": order.model_dump()})
+
+
+def calculate_price_node(state: GraphState) -> GraphState:
+    """Step 3: the price of every product and the total, from the catalog (nodes/order_price.py).
+    Then confirm_order shows it to the customer."""
+    catalog = {p["id"]: p for p in state["catalog"]}
+    order = price_order(BuyRequest.model_validate(state["order"]), catalog)
+    return {
+        "order": order.model_dump(), "catalog": None,
+        **_log("calculate_price", "user=%s lines=%s total=%.2f", state["user_id"],
+               [(i.product_id, i.line_total) for i in order.items], order.total),
+    }
 
 
 def confirm_order_node(state: GraphState) -> GraphState:
@@ -129,7 +148,7 @@ def confirm_order_node(state: GraphState) -> GraphState:
     Only the interrupt lives here: on resume LangGraph runs this node again from the start,
     so it must stay cheap and without side effects (no LLM calls).
     """
-    order = BuyRequest.model_validate(state["order"])
+    order = PricedOrder.model_validate(state["order"])
     question = f"Your order:\n{_order_lines(order)}"
     if order.unclear:
         question += f"\n\n{order.unclear}"
@@ -145,7 +164,7 @@ def confirm_order_node(state: GraphState) -> GraphState:
 
 async def classify_answer_node(state: GraphState) -> GraphState:
     """The LLM decides what the customer's answer means (nodes/answer_classification.py)."""
-    order = BuyRequest.model_validate(state["order"])
+    order = PricedOrder.model_validate(state["order"])
     intent = await classify_answer(state["answer"], _order_lines(order))
     return {"answer_intent": intent, **_log("classify_answer", "user=%s answer=%r -> %s",
                                             state["user_id"], _short(state["answer"]), intent)}
@@ -180,11 +199,12 @@ def answer_other_node(state: GraphState) -> GraphState:
 
 
 def confirm_buy_node(state: GraphState) -> GraphState:
-    """The order is final: no problems, or the customer said yes (nodes/confirm_buy.py)."""
-    order = confirm_buy(BuyRequest.model_validate(state["order"]))
+    """The order is final: the customer's answer was 'confirm' (nodes/confirm_buy.py)."""
+    order = confirm_buy(PricedOrder.model_validate(state["order"]))
     return {
         "reply": f"Order confirmed:\n{_order_lines(order)}", "order": None,
-        **_log("confirm_buy", "user=%s items=%s", state["user_id"], [(i.product_id, i.quantity) for i in order.items]),
+        **_log("confirm_buy", "user=%s items=%s total=%.2f", state["user_id"],
+               [(i.product_id, i.quantity) for i in order.items], order.total),
     }
 
 
@@ -227,7 +247,8 @@ def build_graph() -> StateGraph:
 
     graph.add_node("classify", classify_node)
     graph.add_node("buy", buy_node)
-    graph.add_node("validate_order", validate_order_node, destinations=("confirm_order", "confirm_buy", END))
+    graph.add_node("validate_order", validate_order_node, destinations=("calculate_price", END))
+    graph.add_node("calculate_price", calculate_price_node)
     graph.add_node("confirm_order", confirm_order_node)
     graph.add_node("classify_answer", classify_answer_node)
     graph.add_node("cancel_order", cancel_order_node)
@@ -246,6 +267,7 @@ def build_graph() -> StateGraph:
     for node in SIMPLE_HANDLERS:
         graph.add_edge(node, END)
     graph.add_edge("buy", "validate_order")
+    graph.add_edge("calculate_price", "confirm_order")  # always ask the customer
     graph.add_edge("confirm_order", "classify_answer")
     # route_answer returns the next node for the answer's intent
     graph.add_conditional_edges("classify_answer", route_answer, list(ANSWER_ROUTES.values()))
