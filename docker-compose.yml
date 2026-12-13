@@ -1,0 +1,15 @@
+# Services the backend needs. Start with:  docker compose up -d
+services:
+  # The active interaction of each customer (backend/database/interaction_store.py)
+  redis:
+    image: redis:7-alpine
+    container_name: store-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"            # REDIS_URL=redis://localhost:6379/0
+    command: ["redis-server", "--appendonly", "yes"]  # save to disk: survives a container restart
+    volumes:
+      - redis-data:/data
+
+volumes:
+  redis-data:
