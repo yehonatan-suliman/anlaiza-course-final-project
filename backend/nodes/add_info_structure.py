@@ -13,6 +13,8 @@
 
 The LLM never changes the database: the code saves the result (graph.py, add_info_heading_node).
 """
+import difflib
+import re
 import uuid
 from typing import Literal
 
@@ -119,7 +121,7 @@ async def split_info(text: str) -> tuple[list[str], SplitParams]:
 
 class SimplePiece(BaseModel):
     text: str = Field(description=(
-        "The piece rewritten as short, simple statements. Empty if it has no fact (only request words)."
+        "The piece rewritten as short, simple statements. Empty if it has no fact about the store."
     ))
 
 
@@ -131,13 +133,35 @@ _SIMPLIFY_PROMPT = (
     "- fix spelling and grammar, start sentences with a capital letter, and capitalize names,\n"
     "- write it about the store ('we' -> 'the store'), in plain words.\n"
     "Keep EVERY fact and detail (numbers, days, names) and don't add facts. "
-    "If the piece has no fact at all, return an empty text.\n"
+    "Use ONLY what is written in the piece: the examples below are not facts about this store.\n"
+    "Return an EMPTY text if the piece has no fact about the store: only request words, or text "
+    "that isn't store information (insults, swearing, jokes, chit-chat, questions).\n"
     "Examples:\n"
     "'the store menager name is yehonatan' -> 'The store manager's name is Yehonatan.'\n"
-    "'Add that we are closed on saturday' -> 'The store is closed on Saturday.'\n"
+    "'add that we sell fresh bread every morning' -> 'The store sells fresh bread every morning.'\n"
     "'items can be returned within 14 days' -> 'Items can be returned within 14 days.'\n"
-    "'Please add our new return policy:' -> '' (no fact)"
+    "'Please add our new return policy:' -> '' (no fact)\n"
+    "'and you are stupid' -> '' (not store information)"
 )
+
+
+def _from_piece(simple: str, piece: str) -> bool:
+    """True if most words of the rewritten text are in the original piece (allowing typo fixes
+    like 'menager' -> 'manager'): an LLM that invents a fact (e.g. copies a prompt example) fails."""
+    original = re.findall(r"[a-z0-9]+", piece.lower())
+    words = [w for w in re.findall(r"[a-z0-9]+", simple.lower()) if w not in _REWRITE_WORDS]
+    if not words:
+        return True
+    found = sum(1 for w in words if difflib.get_close_matches(w, original, n=1, cutoff=0.75))
+    return found / len(words) >= 0.5
+
+
+# Words the rewrite may add without them being in the piece ('we' -> 'the store', grammar)
+_REWRITE_WORDS = {
+    "the", "a", "an", "store", "store's", "is", "are", "was", "s", "it", "its", "of", "to", "be", "can",
+    "and", "for", "on", "in", "at", "by", "with", "if", "per", "has", "have", "offers", "provides",
+    "all", "any", "this", "that", "there", "not", "cannot", "t",
+}
 
 _simplify = (
     ChatPromptTemplate.from_messages([("system", _SIMPLIFY_PROMPT), ("human", "{piece}")])
@@ -147,16 +171,17 @@ _simplify = (
 
 async def simplify_info(pieces: list[str]) -> list[str]:
     """Step 2: every piece, one at a time, as short, simple statements (no tools, no DB).
-    A piece the LLM fails on is kept as it is; a piece with no fact is dropped."""
+    A piece the LLM fails on is kept as it is. A piece with no store fact, or whose rewrite
+    isn't based on the piece (an invented fact), is dropped: the result may be empty."""
     simple = []
     for piece in pieces:
         try:
             text = (await _simplify.ainvoke({"piece": piece})).text.strip()
         except Exception:
             text = piece
-        if text:
+        if text and _from_piece(text, piece):
             simple.append(text)
-    return simple or pieces
+    return simple
 
 
 # ---------- step 3: headings ----------

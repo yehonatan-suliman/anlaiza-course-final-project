@@ -285,12 +285,16 @@ async def add_info_node(state: GraphState) -> Command:
     })
 
 
-async def add_info_simplify_node(state: GraphState) -> GraphState:
+async def add_info_simplify_node(state: GraphState) -> Command:
     """add_info step 2: the LLM rewrites every piece as short, simple statements
-    (nodes/add_info_structure.py simplify_info; no tools, no DB)."""
+    (nodes/add_info_structure.py simplify_info; no tools, no DB). No store facts left -> END."""
     pieces = await simplify_info(state["info_pieces"])
-    return {"info_pieces": pieces,
-            **_log("add_info_simplify", "user=%s pieces=%s", state["user_id"], [_short(p, 40) for p in pieces])}
+    log = _log("add_info_simplify", "user=%s pieces=%s", state["user_id"], [_short(p, 40) for p in pieces])
+    if not pieces:
+        return Command(goto=END, update={
+            "reply": "I couldn't find any store information to save in your message.",
+            "info_pieces": None, "info_params": None, **log})
+    return Command(goto="add_info_heading", update={"info_pieces": pieces, **log})
 
 
 async def add_info_heading_node(state: GraphState) -> GraphState:
@@ -360,9 +364,8 @@ def build_graph() -> StateGraph:
     graph.add_node("stock_confirm", stock_confirm_node, destinations=("add_stock_done", "cancel_order", "stock_confirm"))
     graph.add_node("add_stock_done", add_stock_done_node)
     graph.add_node("add_info", add_info_node, destinations=("add_info_simplify", END))
-    graph.add_node("add_info_simplify", add_info_simplify_node)
+    graph.add_node("add_info_simplify", add_info_simplify_node, destinations=("add_info_heading", END))
     graph.add_node("add_info_heading", add_info_heading_node)
-    graph.add_edge("add_info_simplify", "add_info_heading")
     graph.add_node("add_info_save", add_info_save_node)
     graph.add_edge("add_info_heading", "add_info_save")
     graph.add_edge("add_info_save", END)
