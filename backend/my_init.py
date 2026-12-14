@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     llm_model: str = "qwen3:4b-instruct"
     ollama_base_url: str = "http://localhost:11434"
     reference_pdf: Path = Path("./data/docs/store_info.pdf")
+    chunking_api_url: str = "http://127.0.0.1:8001"  # chunking_api/main.py: PDF -> chunks
 
     # SQL database: if SQL_HOST is empty, a local SQLite file is used instead
     sql_host: str | None = None

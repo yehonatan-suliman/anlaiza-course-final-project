@@ -1,22 +1,17 @@
-import asyncio
+import httpx
 
-from classes.my_chunker import DoclingChunker, DoclingConverter, DoclingItemsIterator
-from classes.splitter_strategies import Splitter
 from my_init import settings
 
 
 async def build_references() -> tuple[list[str], list[dict]]:
-    """Convert and chunk the store PDF.
+    """Send the store PDF to the chunking API (chunking_api/main.py) and return its chunks.
 
-    Reference examples are NOT catalog items, so they never trigger "already similar".
-    They establish a rough furniture domain for the not-relevant distance check.
     Returns (texts, metadatas).
     """
-    docling = DoclingChunker()
-    # Docling conversion is CPU-heavy and blocking; run it in a thread.
-    converter = await asyncio.to_thread(DoclingConverter, settings.reference_pdf)
-    doc_iterator = DoclingItemsIterator(docling.tokenizer, Splitter())
-    for i, chunk in enumerate(docling.chunker.chunk(converter.result.document)):
-        # print(f"--- Chunk {i} ---")
-        doc_iterator.run(i, chunk)
-    return doc_iterator.texts, doc_iterator.chunks
+    pdf = settings.reference_pdf
+    # Docling conversion can take minutes on the first run (model downloads)
+    async with httpx.AsyncClient(base_url=settings.chunking_api_url, timeout=600) as client:
+        response = await client.post("/chunk", files={"file": (pdf.name, pdf.read_bytes(), "application/pdf")})
+        response.raise_for_status()
+    data = response.json()
+    return data["texts"], data["metadatas"]

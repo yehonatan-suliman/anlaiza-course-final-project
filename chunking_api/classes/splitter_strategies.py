@@ -8,21 +8,25 @@ class Splitter:
     """Splits long text into sentence-sized pieces."""
 
     METHOD = "recursive_sentence"
+    DEFAULT_SEPARATORS = [
+        r"\. ",           # period + space
+        r"\.\n\n",        # period + blank line
+        r"\.\n",          # period + newline
+        r"\n(?=[A-Z])",   # newline followed by a capital letter (new)
+    ]
 
-    def __init__(self):
+    def __init__(self, chunk_size: int = 100, chunk_overlap: int = 0,
+                 separators: list[str] | None = None, is_separator_regex: bool = True,
+                 keep_separator: bool | str = "end", strip_whitespace: bool = True):
         self.text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=100,
-            chunk_overlap=0,
-            is_separator_regex=True,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            # the default separators are regexes, whatever is_separator_regex says
+            is_separator_regex=is_separator_regex or separators is None,
             length_function=len,
-            keep_separator="end",
-            strip_whitespace=True,
-            separators=[
-                r"\. ",           # period + space
-                r"\.\n\n",        # period + blank line
-                r"\.\n",          # period + newline
-                r"\n(?=[A-Z])",   # newline followed by a capital letter (new)
-            ],
+            keep_separator=keep_separator,
+            strip_whitespace=strip_whitespace,
+            separators=separators if separators is not None else self.DEFAULT_SEPARATORS,
         )
 
     def split(self, text: str) -> tuple[str, list[str]]:

@@ -1,6 +1,7 @@
 """LangGraph flow: classify the request -> router_auth picks the handler (or deny).
 
-    START -> classify -?router_auth?-> add_info | get_info | stock_question | deny -> END
+    START -> classify -?router_auth?-> get_info | stock_question | deny -> END
+                                    -> add_info (split, chunking API tool) -> add_info_simplify -> add_info_heading -> END
                                     -> buy -> validate_order -> calculate_price -> confirm_order (pauses for the answer)
                                                     ^                                       |
                                                     |                               classify_answer (LLM: intent)
@@ -25,6 +26,7 @@ Human in the loop: confirm_order only calls interrupt(), which pauses the graph 
 the checkpointer (SQL, see database/checkpointer.py). The customer's next message in the same
 channel resumes it instead of starting a new run (see run_graph).
 """
+import asyncio
 import logging
 import operator
 import time
@@ -32,11 +34,14 @@ import uuid
 from datetime import datetime
 from typing import Annotated, TypedDict
 
+import httpx
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from database import interaction_store
+from database.vector_db import db
+from nodes.add_info_structure import SplitParams, heading_info, simplify_info, split_info, to_records
 from nodes.answer_classification import AnswerIntent, classify_answer
 from nodes.buy_request_structure import Extraction, structure_buy_request, structure_stock_request
 from nodes.buy_request_validation import BuyRequest, validate_buy_request
@@ -76,6 +81,8 @@ class GraphState(TypedDict, total=False):
     order: dict | None  # the order: BuyRequest after validate_order, PricedOrder after calculate_price
     extraction: dict | None  # Extraction.model_dump(): the LLM's output, not validated yet
     catalog: list[dict] | None  # products the extraction was made with (validated against the same)
+    info_pieces: list[str] | None  # add_info: the split pieces, waiting for their headings
+    info_params: dict | None       # add_info: the split parameters used (SplitParams)
     answer: str         # the customer's answer to the confirmation question
     answer_intent: AnswerIntent  # what that answer means: confirm / cancel / change / other
     # What each node did, in order. operator.add: every node's {"log": [...]} is appended
@@ -256,9 +263,46 @@ def add_stock_done_node(state: GraphState) -> GraphState:
     }
 
 
-def add_info_node(state: GraphState) -> GraphState:
-    # TODO: add the information to the vector DB
-    return {"reply": f"[add_info] {state['text']}", **_log("add_info", "user=%s (not implemented)", state["user_id"])}
+async def add_info_node(state: GraphState) -> Command:
+    """add_info step 1: the LLM cleans the admin's info and splits it with the chunking API's
+    /split tool (nodes/add_info_structure.py split_info)."""
+    try:
+        pieces, params = await split_info(state["text"])
+    except httpx.HTTPError as e:
+        return Command(goto=END, update={
+            "reply": "Sorry, I couldn't save that: the chunking service isn't available.",
+            **_log("add_info", "user=%s chunking API error: %s", state["user_id"], e, level=logging.ERROR)})
+    if not pieces:
+        return Command(goto=END, update={
+            "reply": "I couldn't find any information to save in your message.",
+            **_log("add_info", "user=%s nothing to save", state["user_id"])})
+    return Command(goto="add_info_simplify", update={
+        "info_pieces": pieces, "info_params": params.model_dump(),
+        **_log("add_info", "user=%s pieces=%d params=%s", state["user_id"], len(pieces),
+               params.model_dump(exclude_defaults=True)),
+    })
+
+
+async def add_info_simplify_node(state: GraphState) -> GraphState:
+    """add_info step 2: the LLM rewrites every piece as short, simple statements
+    (nodes/add_info_structure.py simplify_info; no tools, no DB)."""
+    pieces = await simplify_info(state["info_pieces"])
+    return {"info_pieces": pieces,
+            **_log("add_info_simplify", "user=%s pieces=%s", state["user_id"], [_short(p, 40) for p in pieces])}
+
+
+async def add_info_heading_node(state: GraphState) -> GraphState:
+    """add_info step 2: the LLM gives every piece a heading (its tool only READS the vector DB),
+    then the code - not the LLM - adds the pieces to the vector DB."""
+    pieces = state["info_pieces"]
+    headings = await heading_info(pieces)
+    texts, metadatas = to_records(pieces, headings, SplitParams(**state["info_params"]), state["user_id"])
+    await asyncio.to_thread(db.add_reference, texts, metadatas)
+    lines = "\n".join(f"- [{h}] {p}" for h, p in zip(headings, pieces))
+    return {
+        "reply": f"Saved:\n{lines}", "info_pieces": None, "info_params": None,
+        **_log("add_info_heading", "user=%s headings=%s", state["user_id"], headings),
+    }
 
 
 def get_info_node(state: GraphState) -> GraphState:
@@ -283,7 +327,7 @@ def deny_node(state: GraphState) -> GraphState:
 
 HANDLERS = ("buy", "add_stock", "add_info", "get_info", "stock_question", "deny")
 # Handlers that end the run directly (buy goes on to validate_order)
-SIMPLE_HANDLERS = ("add_info", "get_info", "stock_question", "deny")
+SIMPLE_HANDLERS = ("get_info", "stock_question", "deny")
 
 
 def build_graph() -> StateGraph:
@@ -304,7 +348,11 @@ def build_graph() -> StateGraph:
     graph.add_node("validate_stock", validate_stock_node, destinations=("stock_confirm", END))
     graph.add_node("stock_confirm", stock_confirm_node, destinations=("add_stock_done", "cancel_order", "stock_confirm"))
     graph.add_node("add_stock_done", add_stock_done_node)
-    graph.add_node("add_info", add_info_node)
+    graph.add_node("add_info", add_info_node, destinations=("add_info_simplify", END))
+    graph.add_node("add_info_simplify", add_info_simplify_node)
+    graph.add_node("add_info_heading", add_info_heading_node)
+    graph.add_edge("add_info_simplify", "add_info_heading")
+    graph.add_edge("add_info_heading", END)
     graph.add_node("get_info", get_info_node)
     graph.add_node("stock_question", stock_question_node)
     graph.add_node("deny", deny_node)

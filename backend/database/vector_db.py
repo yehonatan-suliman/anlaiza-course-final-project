@@ -46,6 +46,10 @@ class VectorDB:
     def set_reference(self, texts: Iterable[str], metadatas: Iterable[dict] = []) -> None:
         return self.reference_vector.add_texts(texts, metadatas=metadatas)
 
+    def add_reference(self, texts: list[str], metadatas: list[dict]) -> None:
+        """Add new chunks (e.g. an admin's info, nodes/add_info_structure.py) to the reference collection."""
+        self.reference_vector.add_texts(texts, metadatas=metadatas)
+
     def has_reference(self) -> bool:
         """True if the reference collection already has data (it persists between runs)."""
         return bool(self.reference_vector.get(limit=1)["ids"])
@@ -56,8 +60,8 @@ class VectorDB:
         return [(doc.page_content, doc.metadata, score) for doc, score in results]
 
     def headings(self) -> list[str]:
-        """All distinct headings already stored in the data collection (PDF chunks and admin entries)."""
-        metadatas = self.data_vector.get(include=["metadatas"])["metadatas"]
+        """All distinct headings already stored in the reference collection (PDF chunks and admin entries)."""
+        metadatas = self.reference_vector.get(include=["metadatas"])["metadatas"]
         return sorted({m["headings"] for m in metadatas if m and m.get("headings")})
 
     def add_question(self, text: str, metadata: dict | None = None) -> None:

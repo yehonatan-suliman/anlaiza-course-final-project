@@ -17,3 +17,4 @@ mcp>=2
 langgraph-checkpoint-sqlite
 langgraph-checkpoint-postgres
 redis
+httpx
