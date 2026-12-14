@@ -1,7 +1,7 @@
 """LangGraph flow: classify the request -> router_auth picks the handler (or deny).
 
     START -> classify -?router_auth?-> get_info | stock_question | deny -> END
-                                    -> add_info (split, chunking API tool) -> add_info_simplify -> add_info_heading -> END
+                                    -> add_info (split, chunking API tool) -> add_info_simplify -> add_info_heading -> add_info_save -> END
                                     -> buy -> validate_order -> calculate_price -> confirm_order (pauses for the answer)
                                                     ^                                       |
                                                     |                               classify_answer (LLM: intent)
@@ -83,6 +83,8 @@ class GraphState(TypedDict, total=False):
     catalog: list[dict] | None  # products the extraction was made with (validated against the same)
     info_pieces: list[str] | None  # add_info: the split pieces, waiting for their headings
     info_params: dict | None       # add_info: the split parameters used (SplitParams)
+    info_texts: list[str] | None   # add_info: full texts (heading + piece), waiting for add_info_save
+    info_metadatas: list[dict] | None  # add_info: their metadata (nodes/add_info_structure.py to_records)
     answer: str         # the customer's answer to the confirmation question
     answer_intent: AnswerIntent  # what that answer means: confirm / cancel / change / other
     # What each node did, in order. operator.add: every node's {"log": [...]} is appended
@@ -292,16 +294,25 @@ async def add_info_simplify_node(state: GraphState) -> GraphState:
 
 
 async def add_info_heading_node(state: GraphState) -> GraphState:
-    """add_info step 2: the LLM gives every piece a heading (its tool only READS the vector DB),
-    then the code - not the LLM - adds the pieces to the vector DB."""
+    """add_info step 3: the LLM gives every piece a heading (its tool only READS the vector DB).
+    Returns the full texts (heading + piece) and their metadata, for add_info_save."""
     pieces = state["info_pieces"]
     headings = await heading_info(pieces)
     texts, metadatas = to_records(pieces, headings, SplitParams(**state["info_params"]), state["user_id"])
-    await asyncio.to_thread(db.add_reference, texts, metadatas)
-    lines = "\n".join(f"- [{h}] {p}" for h, p in zip(headings, pieces))
     return {
-        "reply": f"Saved:\n{lines}", "info_pieces": None, "info_params": None,
+        "info_texts": texts, "info_metadatas": metadatas, "info_pieces": None, "info_params": None,
         **_log("add_info_heading", "user=%s headings=%s", state["user_id"], headings),
+    }
+
+
+async def add_info_save_node(state: GraphState) -> GraphState:
+    """add_info step 4: the code - not the LLM - adds the texts and metadata to the vector DB."""
+    texts, metadatas = state["info_texts"], state["info_metadatas"]
+    await asyncio.to_thread(db.add_reference, texts, metadatas)
+    lines = "\n".join(f"- [{m['headings']}] {m['chunk']}" for m in metadatas)
+    return {
+        "reply": f"Saved:\n{lines}", "info_texts": None, "info_metadatas": None,
+        **_log("add_info_save", "user=%s saved=%s", state["user_id"], [m["chunk_id"] for m in metadatas]),
     }
 
 
@@ -352,7 +363,9 @@ def build_graph() -> StateGraph:
     graph.add_node("add_info_simplify", add_info_simplify_node)
     graph.add_node("add_info_heading", add_info_heading_node)
     graph.add_edge("add_info_simplify", "add_info_heading")
-    graph.add_edge("add_info_heading", END)
+    graph.add_node("add_info_save", add_info_save_node)
+    graph.add_edge("add_info_heading", "add_info_save")
+    graph.add_edge("add_info_save", END)
     graph.add_node("get_info", get_info_node)
     graph.add_node("stock_question", stock_question_node)
     graph.add_node("deny", deny_node)
