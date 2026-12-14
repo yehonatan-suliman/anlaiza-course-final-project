@@ -1,8 +1,9 @@
 """Read-only FastMCP server for the store's stock table
 (PostgreSQL, or local SQLite when SQL_HOST is empty).
 
-Run from the project root (stdio transport):
-    python mcp_server/server.py
+Run from the project root:
+    python mcp_server/server.py                         stdio (the backend starts it itself)
+    MCP_TRANSPORT=http python mcp_server/server.py      HTTP on :8002, endpoint /mcp (Docker service)
 
 It only gives information: there are no tools that change data.
 The LLM never writes SQL: it can only call these typed tools, and every tool validates input.
@@ -99,4 +100,11 @@ def list_stock(category: str | None = None) -> list[StockItem]:
 
 
 if __name__ == "__main__":
-    mcp.run()  # stdio
+    import os
+
+    # stdio (default): started by the backend as a subprocess.
+    # MCP_TRANSPORT=http: its own service (Docker), the backend connects with MCP_URL.
+    if os.getenv("MCP_TRANSPORT", "stdio") == "http":
+        mcp.run(transport="http", host="0.0.0.0", port=int(os.getenv("MCP_PORT", "8002")))
+    else:
+        mcp.run()

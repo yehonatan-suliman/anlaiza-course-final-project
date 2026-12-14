@@ -1,0 +1,4 @@
+fastmcp
+sqlalchemy
+psycopg[binary]
+pydantic-settings

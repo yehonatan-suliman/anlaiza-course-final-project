@@ -12,13 +12,19 @@ from fastmcp import Client
 from fastmcp.client.transports import PythonStdioTransport
 from langchain_core.tools import BaseTool, StructuredTool
 
-from my_init import ROOT_DIR
+from my_init import ROOT_DIR, settings
 
 MCP_SERVER = ROOT_DIR / "mcp_server" / "server.py"
 
 
 def mcp_client() -> Client:
-    """A client that starts the MCP server when opened (`async with mcp_client() as client:`)."""
+    """A client for the MCP server (`async with mcp_client() as client:`).
+
+    With MCP_URL set (Docker: the mcp service), it connects over HTTP; otherwise it starts
+    mcp_server/server.py as a subprocess over stdio.
+    """
+    if settings.mcp_url:
+        return Client(settings.mcp_url)
     return Client(PythonStdioTransport(MCP_SERVER))
 
 

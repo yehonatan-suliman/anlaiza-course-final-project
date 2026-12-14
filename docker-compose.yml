@@ -1,7 +1,8 @@
 # The whole app. Start with:  docker compose up -d --build
 #
-#   backend       FastAPI + Discord bot (+ MCP server as a subprocess)   http://localhost:8000
+#   backend       FastAPI + Discord bot                                    http://localhost:8000
 #   chunking-api  PDF/text chunking (Docling)                              http://localhost:8001/docs
+#   mcp           read-only MCP server over the stock table (HTTP)         http://localhost:8002/mcp
 #   postgres      stock + staff tables (migrations run at backend startup, with the seed data)
 #   redis         the active interaction of each customer
 #
@@ -19,6 +20,7 @@ services:
     environment:
       OLLAMA_BASE_URL: http://host.docker.internal:11434
       CHUNKING_API_URL: http://chunking-api:8001
+      MCP_URL: http://mcp:8002/mcp
       REDIS_URL: redis://redis:6379/0
       SQL_HOST: postgres
       SQL_PORT: 5432
@@ -39,6 +41,28 @@ services:
       redis:
         condition: service_started
       chunking-api:
+        condition: service_healthy
+      mcp:
+        condition: service_started
+
+  # The backend's agents use its tools (search_stock, get_stock_item, list_stock) over HTTP.
+  # It only reads the stock table; the backend runs the migrations that create it.
+  mcp:
+    build:
+      context: .
+      dockerfile: mcp_server/Dockerfile
+    container_name: store-mcp
+    restart: unless-stopped
+    environment:
+      SQL_HOST: postgres
+      SQL_PORT: 5432
+      SQL_USER: ${POSTGRES_USER:-postgres}
+      SQL_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      SQL_DB_NAME: ${POSTGRES_DB:-store}
+    ports:
+      - "8002:8002"
+    depends_on:
+      postgres:
         condition: service_healthy
 
   chunking-api:

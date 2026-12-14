@@ -2,7 +2,6 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from pydantic import BaseModel
 
 from database.checkpointer import open_checkpointer
 from database.sql_db import init_db
@@ -46,15 +45,6 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="AI Business Assistant", lifespan=lifespan)
 
 
-class ChatRequest(BaseModel):
-    user_id: str
-    text: str
-
-
-class ChatResponse(BaseModel):
-    reply: str
-
-
 @app.get("/")
 def root():
     return {"message": "AI Business Assistant API is running"}
@@ -63,12 +53,6 @@ def root():
 @app.get("/health")
 def health():
     return {"status": "ok"}
-
-
-@app.post("/chat", response_model=ChatResponse)
-def chat(req: ChatRequest):
-    # return ChatResponse(reply=get_reply(req.user_id, req.text))
-    pass
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
-# Backend: FastAPI + Discord bot (+ the MCP server, started by the backend as a subprocess).
+# Backend: FastAPI + Discord bot. The MCP server is its own service (mcp_server/Dockerfile).
 # Build context: the project root (docker compose does this), because the backend also needs
-# mcp_server/, migrations/, alembic.ini and data/.
+# migrations/, alembic.ini and data/.
 FROM python:3.14-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -14,7 +14,6 @@ RUN pip install -r backend/requirements.txt
 
 COPY alembic.ini ./
 COPY migrations/ migrations/
-COPY mcp_server/ mcp_server/
 COPY data/ data/
 COPY backend/ backend/
 

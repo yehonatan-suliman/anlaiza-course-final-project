@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
     reference_pdf: Path = Path("./data/docs/store_info.pdf")
     chunking_api_url: str = "http://127.0.0.1:8001"  # chunking_api/main.py: PDF -> chunks
+    # MCP server over HTTP (e.g. http://mcp:8002/mcp in Docker). Empty: started as a subprocess (stdio)
+    mcp_url: str | None = None
 
     # SQL database: if SQL_HOST is empty, a local SQLite file is used instead
     sql_host: str | None = None

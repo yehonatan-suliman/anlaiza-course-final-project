@@ -1,0 +1,151 @@
+# Documentation
+
+FreshMart AI Assistant: a supermarket assistant on Discord. Customers get answers from the store's
+documents and place orders; admins add stock and new store information. Everything runs on a local
+LLM (`qwen3:4b-instruct` through Ollama). Diagrams: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Requirements → where they are
+
+| Requirement | Implementation |
+|---|---|
+| RAG pipeline | Store PDF → chunking API (Docling) → `nomic-embed-text` embeddings → ChromaDB → grounded answer, or "I don't have that information" |
+| LangChain agent, ≥ 3 tools | Agents built with `create_agent`: `search_stock`, `get_stock_item`, `list_stock` (MCP), `split_text` (chunking API), `get_headings` (vector DB) |
+| Tool with external API / MCP | Our MCP server (`mcp_server/server.py`) and the chunking API (`/split`) |
+| Structured output (Pydantic) | Request type, buy/stock extraction, answer intent, headings, simplified info: all Pydantic schemas |
+| External integration | Discord bot (messages + Pay/Confirm buttons), end to end |
+| FastAPI backend | `backend/main.py` (runs the bot and the flow, `/health`); `chunking_api/main.py`: `/chunk`, `/split` |
+| Docker | `docker-compose.yml`: backend, mcp, chunking-api, postgres, redis |
+
+## Main components
+
+### Backend (`backend/main.py`)
+One FastAPI process that also runs the Discord bot. At startup it runs the Alembic migrations
+(tables and seed data), loads the store PDF into ChromaDB if it is empty, opens the LangGraph
+checkpointer and starts the bot. The bot calls the flow directly in the same process (no HTTP hop).
+
+### The flow (`backend/graph.py`, LangGraph)
+Every message goes through one graph:
+
+1. **classify**: the LLM picks the request type (`buy`, `add_stock`, `add_info`, `get_info`,
+   `stock_question`) as a Pydantic object.
+2. **router_auth**: admin-only types (`add_stock`, `add_info`) are checked against the `staff`
+   table *in code*; non-admins go to `deny`.
+3. The handler for the type runs (below).
+
+### Orders (`nodes/buy_request_*.py`, `order_price.py`, `confirm_buy.py`)
+- **buy**: an agent finds every product with the `search_stock` MCP tool and returns an
+  `Extraction`: product id, the number and the word the customer wrote ("6 eggs", "500 g").
+- **validate_order** (code, no LLM): the id must exist; the amount is converted to containers with
+  the real container sizes ("6 eggs" with cartons of 12 → a question, not a guess); stock is checked.
+- **calculate_price** (code): prices come from the database, never from the LLM.
+- **confirm_order**: the graph pauses (`interrupt`) and shows the priced order. The customer's answer
+  is classified (confirm / cancel / change / other); "add 2 hummus" changes the order and loops
+  back to validation.
+- **payment**: a second pause with Pay / Cancel buttons. **confirm_buy** then removes the items from
+  stock in one transaction (`WHERE quantity >= q`), so two customers can't buy the last item.
+
+### Add stock (admins, `confirm_add_stock.py`)
+The same extraction and validation as buying (without the stock check), then a Confirm button, then
+the items are *added* to stock in one transaction.
+
+### Store questions: RAG (`nodes/respone_get_info.py`)
+The question is embedded and the closest chunks are fetched from ChromaDB. Chunks farther than a
+distance threshold are ignored; with nothing left, the bot answers "Sorry, I don't have that
+information" without calling the LLM. Otherwise the LLM answers only from those chunks.
+
+### Stock questions (`nodes/stock_agent.py`)
+An agent with the MCP server's read tools answers "Do you have oat milk? How much is it?".
+
+### Add info (admins, `nodes/add_info_structure.py`), four nodes
+1. **add_info**: an agent calls `split_text` (the chunking API's `/split`) and chooses the split
+   parameters (chunk size, overlap, separators).
+2. **add_info_simplify**: each piece, one at a time, is rewritten as short, correct statements:
+   no request words, fixed spelling. A piece that isn't store information (insults, chit-chat) is dropped.
+3. **add_info_heading**: an agent gives each piece a heading. Its `get_headings` tool returns the
+   headings already in the knowledge base, so it can reuse one or create a new one.
+4. **add_info_save** (code): the pieces and their metadata are added to ChromaDB.
+
+### Chunking API (`chunking_api/`)
+A separate FastAPI service: `POST /chunk` turns a PDF into chunks (Docling conversion,
+`HybridChunker` with the embedding model's tokenizer, long text split into sentences);
+`POST /split` splits one string with parameters given in the request.
+
+### MCP server (`mcp_server/server.py`)
+A FastMCP server over the stock table. In Docker it is its own service (`mcp`, HTTP on port
+8002, `MCP_URL`); run locally without `MCP_URL`, the backend starts it as a subprocess (stdio). It is
+**read-only**: `search_stock`, `get_stock_item`, `list_stock`.
+
+### Storage
+| Store | Holds |
+|---|---|
+| PostgreSQL (SQLite locally) | `stock`, `staff`, and the LangGraph checkpoints (paused orders) |
+| ChromaDB | the store document's chunks and admin-added information |
+| Redis | which conversation each customer is in now (expires after 24 h) |
+
+## Tools
+
+| Tool | Used by | Backed by | Writes? |
+|---|---|---|---|
+| `search_stock(query)` | buy / add-stock extraction, stock agent | MCP server | no |
+| `get_stock_item(product_name)` | stock agent | MCP server | no |
+| `list_stock(category)` | stock agent, catalog loading | MCP server | no |
+| `split_text(info, chunk_size, ...)` | add_info | chunking API `/split` | no |
+| `get_headings()` | add_info_heading | ChromaDB | no |
+
+**No tool writes.** Every database change (buy, add stock, save info) is done by code in its own
+graph node, after validation and after the user confirms.
+
+## Integrations
+
+- **Discord** (`discord_bot.py`): messages go to `run_graph`. When the graph pauses for a click,
+  the bot sends buttons whose `custom_id` holds the button, the user and the interaction id, so
+  buttons keep working after a restart. Only the user who placed an order can click its buttons.
+- **Ollama**: the LLM and the embeddings run locally on the host.
+- **MCP**: the backend talks to its MCP server with `fastmcp`, over HTTP in Docker (stdio locally); the server's tools are
+  turned into LangChain tools (`utils/mcp_tools.py`).
+- **Chunking API**: HTTP from the backend, for the PDF at startup and for `split_text`.
+
+## Decisions
+
+- **A graph, not one big agent.** Each step has one job: the LLM only reads language
+  (classify, extract, simplify, pick a heading), and code does what must be exact (ids, unit
+  conversion, stock, prices, writes). A 4B local model is not reliable enough for one agent to do
+  everything.
+- **The LLM never changes data.** Tools are read-only; writes happen in code, in one transaction,
+  after a human confirms (order → continue → Pay; stock → Confirm).
+- **Roles are checked in code.** The admin check is a SQL lookup in the router, not a prompt rule.
+- **Human in the loop with `interrupt()`.** Orders pause and are saved by the checkpointer, so a
+  customer can answer minutes later, or after a restart, in the same conversation.
+- **Amounts are copied, not converted, by the LLM.** It returns "6" + "eggs"; code converts with
+  the real container size, and asks instead of guessing when it isn't exact.
+- **Chunking as its own service.** Docling and PyTorch are large; keeping them out of the backend
+  keeps the backend image small and lets `/split` serve the add-info tool too.
+- **Catalog through a tool, not in the prompt.** The buy extraction finds products with
+  `search_stock` instead of reading the whole catalog in its prompt; the result is still checked
+  against the real catalog in code.
+
+## Challenges
+
+- **A small local model and structured output.** `qwen3:4b-instruct` often answers in plain text
+  instead of the requested schema, or skips a tool call. Fixes: retries, and a second
+  structured-output call that formats the plain answer; for headings, one piece per call.
+- **The model invented a fact.** When "add info" got a piece with no store information (an
+  insult), the simplify step wrote its prompt example ("The store is closed on Saturday") instead.
+  Fixes: the prompt says to return nothing for non-store text, and code drops a rewrite whose
+  words are mostly not in the original piece.
+- **Units copied from tool results.** With search results in context, the model wrote the
+  product's unit ("unit", "liter") instead of the customer's word, which broke the conversion.
+  Code now clears any unit word the customer didn't write.
+- **Ambiguous products.** "milk" matches three products; with the catalog in the prompt the
+  model asked which one, but with the search tool it sometimes adds all of them. This is a known
+  open issue (see below).
+- **Testing async LLM code.** Running several `asyncio.run` calls in one test made every call after
+  the first fail ("Event loop is closed"), because the shared Ollama client is tied to the first
+  loop. Tests must run in one event loop, as the app does.
+
+## Known limitations
+
+- "milk" (several matching products) can add all matches instead of asking which one.
+- Headings are chosen per piece, so two pieces on the same topic can get different headings.
+- Every order and add-info request makes several LLM calls; on a CPU-only machine this is slow.
+- Wrong admin entries in the knowledge base can't be deleted from Discord yet.
