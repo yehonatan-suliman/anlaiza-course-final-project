@@ -3,17 +3,42 @@
 #   backend       FastAPI + Discord bot                                    http://localhost:8000
 #   chunking-api  PDF/text chunking (Docling)                              http://localhost:8001/docs
 #   mcp           read-only MCP server over the stock table (HTTP)         http://localhost:8002/mcp
-#   postgres      stock + staff tables (migrations run at backend startup, with the seed data)
+#   migrate       runs the database migrations (tables + seed data) once, then exits
+#   postgres      stock + staff tables, graph checkpoints
 #   redis         the active interaction of each customer
 #
 # Ollama is NOT in compose: it runs on the host (it uses the host's GPU), reached at
 # host.docker.internal. Pull the models there first: ollama pull qwen3:4b-instruct / nomic-embed-text
 # Secrets (DISCORD_TOKEN, ...) come from backend/.env; the values below override it for Docker.
+
+# The SQL connection, shared by backend, migrate and mcp
+x-sql-env: &sql-env
+  SQL_HOST: postgres
+  SQL_PORT: 5432
+  SQL_USER: ${POSTGRES_USER:-postgres}
+  SQL_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+  SQL_DB_NAME: ${POSTGRES_DB:-store}
+
 services:
+  # One-off: creates/updates the tables and the seed data (stock, admin), then exits.
+  # backend and mcp start only after it succeeded. Run it alone: docker compose run --rm migrate
+  migrate:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: freshmart-backend
+    environment: *sql-env
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   backend:
     build:
       context: .
       dockerfile: backend/Dockerfile
+    image: freshmart-backend              # the same image as migrate: built once
     container_name: store-backend
     restart: unless-stopped
     env_file: backend/.env
@@ -22,11 +47,7 @@ services:
       CHUNKING_API_URL: http://chunking-api:8001
       MCP_URL: http://mcp:8002/mcp
       REDIS_URL: redis://redis:6379/0
-      SQL_HOST: postgres
-      SQL_PORT: 5432
-      SQL_USER: ${POSTGRES_USER:-postgres}
-      SQL_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      SQL_DB_NAME: ${POSTGRES_DB:-store}
+      <<: *sql-env
       DB_PATH: /app/chroma_db
       REFERENCE_PDF: /app/data/docs/store_info.pdf
     extra_hosts:
@@ -36,8 +57,8 @@ services:
     volumes:
       - chroma-data:/app/chroma_db         # the vector DB (PDF chunks + admin info)
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_started
       chunking-api:
@@ -46,24 +67,19 @@ services:
         condition: service_started
 
   # The backend's agents use its tools (search_stock, get_stock_item, list_stock) over HTTP.
-  # It only reads the stock table; the backend runs the migrations that create it.
+  # It only reads the stock table; it starts after migrate created it.
   mcp:
     build:
       context: .
       dockerfile: mcp_server/Dockerfile
     container_name: store-mcp
     restart: unless-stopped
-    environment:
-      SQL_HOST: postgres
-      SQL_PORT: 5432
-      SQL_USER: ${POSTGRES_USER:-postgres}
-      SQL_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      SQL_DB_NAME: ${POSTGRES_DB:-store}
+    environment: *sql-env
     ports:
       - "8002:8002"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   chunking-api:
     build: ./chunking_api

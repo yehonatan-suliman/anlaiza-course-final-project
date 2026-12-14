@@ -14,7 +14,7 @@ LLM (`qwen3:4b-instruct` through Ollama). The diagrams are below and in [ARCHITE
 | Structured output (Pydantic) | Request type, buy/stock extraction, answer intent, headings, simplified info: all Pydantic schemas |
 | External integration | Discord bot (messages + Pay/Confirm buttons), end to end |
 | FastAPI backend | `backend/main.py` (runs the bot and the flow, `/health`); `chunking_api/main.py`: `/chunk`, `/split` |
-| Docker | `docker-compose.yml`: backend, mcp, chunking-api, postgres, redis |
+| Docker | `docker-compose.yml`: migrate (one-off), backend, mcp, chunking-api, postgres, redis |
 
 ## Architecture
 
@@ -86,8 +86,8 @@ customer's next message (or button click) resumes it.
 ## Main components
 
 ### Backend (`backend/main.py`)
-One FastAPI process that also runs the Discord bot. At startup it runs the Alembic migrations
-(tables and seed data), loads the store PDF into ChromaDB if it is empty, opens the LangGraph
+One FastAPI process that also runs the Discord bot. At startup it checks the Alembic migrations
+(in Docker the `migrate` service has already applied them, so this does nothing), loads the store PDF into ChromaDB if it is empty, opens the LangGraph
 checkpointer and starts the bot. The bot calls the flow directly in the same process (no HTTP hop).
 
 ### The flow (`backend/graph.py`, LangGraph)

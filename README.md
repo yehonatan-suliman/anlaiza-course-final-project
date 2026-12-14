@@ -35,13 +35,17 @@ docker compose up -d --build
 | backend | http://localhost:8000 (`/health`) | FastAPI + the Discord bot |
 | chunking-api | http://localhost:8001/docs | PDF and text chunking |
 | mcp | http://localhost:8002/mcp | read-only MCP server over the stock table |
+| migrate | (exits) | runs the database migrations once |
 | postgres | localhost:5432 | stock, staff, paused conversations |
 | redis | localhost:6379 | the active conversation per customer |
 
 On the first start:
-- the backend runs the database migrations, which create the tables and seed the products and the admin;
+- the `migrate` service runs the database migrations (tables + seed products and admin) and exits;
+  the backend and the MCP server start only after it succeeded;
 - the store PDF (`data/docs/store_info.pdf`) is sent to the chunking API and loaded into ChromaDB.
   This takes a few minutes the first time (Docling downloads its models).
+
+Run migrations again (e.g. after adding one): `docker compose run --rm migrate`
 
 Logs: `docker compose logs -f backend` · Stop: `docker compose down` (add `-v` to delete the data).
 
