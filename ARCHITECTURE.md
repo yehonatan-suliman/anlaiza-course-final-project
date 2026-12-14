@@ -10,7 +10,7 @@ flowchart TB
         subgraph backend["backend container: FastAPI + Discord bot"]
             bot["Discord bot<br/>discord_bot.py"]
             api["FastAPI<br/>main.py"]
-            graph["LangGraph flow<br/>graph.py"]
+            flow["LangGraph flow<br/>graph.py"]
         end
         mcp["mcp<br/>MCP server over HTTP<br/>mcp_server/server.py<br/>read-only tools"]
         chunk["chunking-api<br/>FastAPI + Docling<br/>/chunk  /split"]
@@ -22,16 +22,16 @@ flowchart TB
     ollama["Ollama (host)<br/>qwen3:4b-instruct<br/>nomic-embed-text"]
 
     user <--> bot
-    bot --> graph
+    bot --> flow
     api -- "starts at startup" --> bot
-    graph -- "search_stock / list_stock" --> mcp
+    flow -- "search_stock / list_stock" --> mcp
     mcp --> pg
-    graph -- "buy / add stock (code, one transaction)" --> pg
-    graph -- "pause / resume orders" --> pg
-    graph --> redis
-    graph -- "RAG search, add info" --> chroma
-    graph -- "split_text tool, PDF at startup" --> chunk
-    graph -- "LLM calls" --> ollama
+    flow -- "buy / add stock (code, one transaction)" --> pg
+    flow -- "pause / resume orders" --> pg
+    flow --> redis
+    flow -- "RAG search, add info" --> chroma
+    flow -- "split_text tool, PDF at startup" --> chunk
+    flow -- "LLM calls" --> ollama
     chroma -- "embeddings" --> ollama
 ```
 
@@ -53,7 +53,7 @@ flowchart LR
     ans -->|cancel| cancel["cancel_order"] --> e5([reply])
     ans -->|other| other["answer_other"] --> classify
 
-    auth -->|add_stock, admin| as["add_stock<br/>agent + search_stock"] --> vs["validate_stock<br/>(code)"] --> sc["stock_confirm<br/>⏸ Confirm / Cancel"] --> asd["add_stock_done<br/>stock + items"] --> e6([reply])
+    auth -->|add_stock, admin| addstock["add_stock<br/>agent + search_stock"] --> vs["validate_stock<br/>(code)"] --> sc["stock_confirm<br/>⏸ Confirm / Cancel"] --> asd["add_stock_done<br/>stock + items"] --> e6([reply])
 
     auth -->|add_info, admin| split["add_info<br/>split_text tool"] --> simp["add_info_simplify<br/>(LLM)"] --> head["add_info_heading<br/>get_headings tool"] --> save["add_info_save<br/>(code)"] --> e7([reply])
 ```
