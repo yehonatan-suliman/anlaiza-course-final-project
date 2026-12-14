@@ -3,12 +3,10 @@ uvicorn[standard]
 python-dotenv
 pydantic-settings
 discord.py
-langchain-text-splitters
 langchain>=1.0
 langgraph
 langchain-ollama
 langchain_chroma
-docling
 sqlalchemy
 alembic
 psycopg[binary]

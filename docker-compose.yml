@@ -1,15 +1,92 @@
-# Services the backend needs. Start with:  docker compose up -d
+# The whole app. Start with:  docker compose up -d --build
+#
+#   backend       FastAPI + Discord bot (+ MCP server as a subprocess)   http://localhost:8000
+#   chunking-api  PDF/text chunking (Docling)                              http://localhost:8001/docs
+#   postgres      stock + staff tables (migrations run at backend startup, with the seed data)
+#   redis         the active interaction of each customer
+#
+# Ollama is NOT in compose: it runs on the host (it uses the host's GPU), reached at
+# host.docker.internal. Pull the models there first: ollama pull qwen3:4b-instruct / nomic-embed-text
+# Secrets (DISCORD_TOKEN, ...) come from backend/.env; the values below override it for Docker.
 services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: store-backend
+    restart: unless-stopped
+    env_file: backend/.env
+    environment:
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      CHUNKING_API_URL: http://chunking-api:8001
+      REDIS_URL: redis://redis:6379/0
+      SQL_HOST: postgres
+      SQL_PORT: 5432
+      SQL_USER: ${POSTGRES_USER:-postgres}
+      SQL_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      SQL_DB_NAME: ${POSTGRES_DB:-store}
+      DB_PATH: /app/chroma_db
+      REFERENCE_PDF: /app/data/docs/store_info.pdf
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # needed on Linux; Docker Desktop has it already
+    ports:
+      - "8000:8000"
+    volumes:
+      - chroma-data:/app/chroma_db         # the vector DB (PDF chunks + admin info)
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      chunking-api:
+        condition: service_healthy
+
+  chunking-api:
+    build: ./chunking_api
+    container_name: store-chunking-api
+    restart: unless-stopped
+    ports:
+      - "8001:8001"
+    volumes:
+      - hf-models:/models                  # downloaded tokenizer / Docling models
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: store-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-store}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   # The active interaction of each customer (backend/database/interaction_store.py)
   redis:
     image: redis:7-alpine
     container_name: store-redis
     restart: unless-stopped
     ports:
-      - "6379:6379"            # REDIS_URL=redis://localhost:6379/0
+      - "6379:6379"            # REDIS_URL=redis://localhost:6379/0 when running the backend locally
     command: ["redis-server", "--appendonly", "yes"]  # save to disk: survives a container restart
     volumes:
       - redis-data:/data
 
 volumes:
+  chroma-data:
+  hf-models:
+  postgres-data:
   redis-data:

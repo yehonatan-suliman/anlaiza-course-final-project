@@ -1,0 +1,21 @@
+.git
+.venv
+venv
+**/__pycache__
+**/*.py[cod]
+.vscode
+.idea
+
+# secrets: passed at run time with env_file, never baked into an image
+**/.env
+**/.env.*
+
+# local data: the containers use their own volumes
+**/chroma_db
+*.db
+*.db-wal
+*.db-shm
+
+*.pdf
+!data/**/*.pdf
+PLAN.md
