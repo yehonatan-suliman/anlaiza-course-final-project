@@ -11,7 +11,7 @@ from decimal import Decimal
 from langgraph.types import Command, interrupt
 from sqlalchemy import update
 
-from database.models import Stock
+from database.models import Inventory
 from database.sql_db import SessionLocal
 from nodes.buy_request_validation import BuyRequest
 from nodes.order_price import PricedOrder
@@ -53,9 +53,9 @@ def confirm_buy(order: BuyRequest) -> BuyRequest:
         for item in order.items:
             q = Decimal(str(item.quantity))
             taken = session.execute(
-                update(Stock)
-                .where(Stock.id == item.product_id, Stock.quantity >= q)
-                .values(quantity=Stock.quantity - q)
+                update(Inventory)
+                .where(Inventory.product_id == item.product_id, Inventory.quantity >= q)
+                .values(quantity=Inventory.quantity - q)
             ).rowcount
             if not taken:
                 short.append(item.product_name)

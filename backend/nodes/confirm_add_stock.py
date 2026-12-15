@@ -11,7 +11,7 @@ from decimal import Decimal
 from langgraph.types import Command, interrupt
 from sqlalchemy import update
 
-from database.models import Stock
+from database.models import Inventory
 from database.sql_db import SessionLocal
 from nodes.buy_request_validation import BuyRequest
 
@@ -42,9 +42,12 @@ def confirm_add_stock(order: BuyRequest) -> BuyRequest:
     """Add every item to the stock table, all or nothing (one transaction)."""
     with SessionLocal() as session, session.begin():
         for item in order.items:
-            session.execute(
-                update(Stock)
-                .where(Stock.id == item.product_id)
-                .values(quantity=Stock.quantity + Decimal(str(item.quantity)))
-            )
+            q = Decimal(str(item.quantity))
+            updated = session.execute(
+                update(Inventory)
+                .where(Inventory.product_id == item.product_id)
+                .values(quantity=Inventory.quantity + q)
+            ).rowcount
+            if not updated:  # first delivery of this product: create its inventory row
+                session.add(Inventory(product_id=item.product_id, quantity=q))
     return order

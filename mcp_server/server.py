@@ -19,7 +19,7 @@ from fastmcp.exceptions import ToolError  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 from sqlalchemy import func, select  # noqa: E402
 
-from database.models import Stock  # noqa: E402
+from database.models import Product  # noqa: E402
 from database.sql_db import SessionLocal  # noqa: E402
 
 mcp = FastMCP(
@@ -40,7 +40,7 @@ class StockItem(BaseModel):
     in_stock: bool
 
 
-def _to_item(row: Stock) -> StockItem:
+def _to_item(row: Product) -> StockItem:
     return StockItem(
         id=row.id, name=row.name, category=row.category,
         price_per_container=float(row.price), containers_in_stock=float(row.quantity),
@@ -49,15 +49,15 @@ def _to_item(row: Stock) -> StockItem:
     )
 
 
-def _find_one(session, product_name: str) -> Stock:
+def _find_one(session, product_name: str) -> Product:
     """Exact (case-insensitive) name match, else a single partial match; raises otherwise."""
     name = product_name.strip().lower()
     if not name:
         raise ToolError("Product name must not be empty.")
-    row = session.scalar(select(Stock).where(func.lower(Stock.name) == name))
+    row = session.scalar(select(Product).where(func.lower(Product.name) == name))
     if row:
         return row
-    rows = session.scalars(select(Stock).where(func.lower(Stock.name).contains(name))).all()
+    rows = session.scalars(select(Product).where(func.lower(Product.name).contains(name))).all()
     if len(rows) == 1:
         return rows[0]
     if not rows:
@@ -74,9 +74,9 @@ def search_stock(query: str) -> list[StockItem]:
         raise ToolError("Query must not be empty.")
     with SessionLocal() as session:
         rows = session.scalars(
-            select(Stock)
-            .where(func.lower(Stock.name).contains(q) | func.lower(Stock.category).contains(q))
-            .order_by(Stock.name)
+            select(Product)
+            .where(func.lower(Product.name).contains(q) | func.lower(Product.category).contains(q))
+            .order_by(Product.name)
         ).all()
         return [_to_item(r) for r in rows]
 
@@ -93,9 +93,9 @@ def get_stock_item(product_name: str) -> StockItem:
 def list_stock(category: str | None = None) -> list[StockItem]:
     """List all products, optionally only one category (e.g. Dairy, Bakery, Produce)."""
     with SessionLocal() as session:
-        stmt = select(Stock).order_by(Stock.category, Stock.name)
+        stmt = select(Product).order_by(Product.category, Product.name)
         if category:
-            stmt = stmt.where(func.lower(Stock.category) == category.strip().lower())
+            stmt = stmt.where(func.lower(Product.category) == category.strip().lower())
         return [_to_item(r) for r in session.scalars(stmt).all()]
 
 

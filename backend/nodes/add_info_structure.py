@@ -107,6 +107,10 @@ async def split_info(text: str) -> tuple[list[str], SplitParams]:
     agent = create_agent(model=_llm, tools=[split_text], system_prompt=_SPLIT_PROMPT, response_format=SplitResult)
     try:
         result = await agent.ainvoke({"messages": [{"role": "user", "content": text}]})
+        if not any(type(m).__name__ == "ToolMessage" for m in result["messages"]):
+            # The LLM never called split_text: its answer is chat, not the admin's info.
+            # Split the admin's own message instead (the simplify step cleans it after).
+            return await split_with_api(text, SplitParams()), SplitParams()
         structured = result.get("structured_response")
         if structured is None:
             structured = await _format_split.ainvoke(
@@ -130,7 +134,8 @@ _SIMPLIFY_PROMPT = (
     "- remove request words ('add info:', 'add that', 'please add our new ... policy:'),\n"
     "- remove list numbering ('1. ', '2) '),\n"
     "- fix spelling and grammar, start sentences with a capital letter, and capitalize names,\n"
-    "- write it about the store ('we' -> 'the store'), in plain words.\n"
+    "- write it about the store ('we' -> 'the store'), in plain words; a fact about the store's "
+    "assistant ('you', 'your') is store information too: write it about 'the assistant'.\n"
     "Keep EVERY fact and detail (numbers, days, names) and don't add facts. "
     "Use ONLY what is written in the piece: the examples below are not facts about this store.\n"
     "Return an EMPTY text if the piece has no fact about the store: only request words, or text "
@@ -139,6 +144,7 @@ _SIMPLIFY_PROMPT = (
     "'the store menager name is yehonatan' -> 'The store manager's name is Yehonatan.'\n"
     "'add that we sell fresh bread every morning' -> 'The store sells fresh bread every morning.'\n"
     "'items can be returned within 14 days' -> 'Items can be returned within 14 days.'\n"
+    "'your name is dana-bot' -> 'The assistant's name is dana-bot.'\n"
     "'Please add our new return policy:' -> '' (no fact)\n"
     "'and you are stupid' -> '' (not store information)"
 )
