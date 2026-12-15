@@ -42,7 +42,7 @@ class OutOfStockError(Exception):
 
 
 def confirm_buy(order: BuyRequest) -> BuyRequest:
-    """Place the order: take every item out of the stock table, all or nothing.
+    """Place the order: take every item out of the inventory table, all or nothing.
 
     One transaction; each row is reduced only if it still has enough (WHERE quantity >= q),
     so two customers can't buy the same last item. If any item is short, nothing is taken

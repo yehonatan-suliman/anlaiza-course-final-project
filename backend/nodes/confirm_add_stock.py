@@ -4,7 +4,7 @@ The opposite of confirm_buy.py: the same structured + validated items, but added
 
 stock_confirm_node (graph node): pauses with interrupt({"question": ..., "buttons": [...]}); the Discord
   bot shows Confirm / Cancel buttons, and a click resumes the graph with {"button": ...}.
-confirm_add_stock: adds every item to the stock table, all in one transaction.
+confirm_add_stock: adds every item to the inventory table, all in one transaction.
 """
 from decimal import Decimal
 
@@ -39,7 +39,7 @@ def stock_confirm_node(state: dict) -> Command:
 
 
 def confirm_add_stock(order: BuyRequest) -> BuyRequest:
-    """Add every item to the stock table, all or nothing (one transaction)."""
+    """Add every item to the inventory table, all or nothing (one transaction)."""
     with SessionLocal() as session, session.begin():
         for item in order.items:
             q = Decimal(str(item.quantity))

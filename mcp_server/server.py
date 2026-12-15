@@ -1,4 +1,4 @@
-"""Read-only FastMCP server for the store's stock table
+"""Read-only FastMCP server for the store's products and inventory tables
 (PostgreSQL, or local SQLite when SQL_HOST is empty).
 
 Run from the project root:

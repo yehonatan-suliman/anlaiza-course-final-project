@@ -14,7 +14,7 @@ flowchart TB
         end
         mcp["mcp<br/>MCP server over HTTP<br/>mcp_server/server.py<br/>read-only tools"]
         chunk["chunking-api<br/>FastAPI + Docling<br/>/chunk  /split"]
-        pg[("PostgreSQL<br/>stock, staff,<br/>graph checkpoints")]
+        pg[("PostgreSQL<br/>products, inventory, staff,<br/>graph checkpoints")]
         redis[("Redis<br/>active conversation<br/>per customer")]
         chroma[("ChromaDB<br/>store documents<br/>+ admin info")]
     end
@@ -49,11 +49,11 @@ flowchart LR
     auth -->|buy| buy["buy<br/>agent + search_stock"] --> val["validate_order<br/>(code)"] --> price["calculate_price<br/>(code)"] --> confirm["confirm_order<br/>⏸ wait for customer"]
     confirm --> ans{"classify_answer<br/>(LLM)"}
     ans -->|change| change["change_order"] --> val
-    ans -->|confirm| pay["payment<br/>⏸ Pay / Cancel buttons"] --> done["confirm_buy<br/>stock − items"] --> e4([reply])
+    ans -->|confirm| pay["payment<br/>⏸ Pay / Cancel buttons"] --> done["confirm_buy<br/>inventory − items"] --> e4([reply])
     ans -->|cancel| cancel["cancel_order"] --> e5([reply])
     ans -->|other| other["answer_other"] --> classify
 
-    auth -->|add_stock, admin| addstock["add_stock<br/>agent + search_stock"] --> vs["validate_stock<br/>(code)"] --> sc["stock_confirm<br/>⏸ Confirm / Cancel"] --> asd["add_stock_done<br/>stock + items"] --> e6([reply])
+    auth -->|add_stock, admin| addstock["add_stock<br/>agent + search_stock"] --> vs["validate_stock<br/>(code)"] --> sc["stock_confirm<br/>⏸ Confirm / Cancel"] --> asd["add_stock_done<br/>inventory + items"] --> e6([reply])
 
     auth -->|add_info, admin| split["add_info<br/>split_text tool"] --> simp["add_info_simplify<br/>(LLM)"] --> head["add_info_heading<br/>get_headings tool"] --> save["add_info_save<br/>(code)"] --> e7([reply])
 ```

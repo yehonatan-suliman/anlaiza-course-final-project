@@ -52,9 +52,9 @@ docker compose up -d --build
 |---|---|---|
 | backend | http://localhost:8000 (`/health`) | FastAPI + the Discord bot |
 | chunking-api | http://localhost:8001/docs | PDF and text chunking |
-| mcp | http://localhost:8002/mcp | read-only MCP server over the stock table |
+| mcp | http://localhost:8002/mcp | read-only MCP server over the products and inventory tables |
 | migrate | (exits when done) | runs the database migrations, then backend and mcp start |
-| postgres | localhost:5432 | stock, staff, paused conversations |
+| postgres | localhost:5432 | products, inventory, staff, paused conversations |
 | redis | localhost:6379 | the active conversation per customer |
 
 On the first start:
@@ -127,7 +127,7 @@ backend/            FastAPI app, Discord bot, LangGraph flow (graph.py), Dockerf
   database/         SQL models, Chroma vector DB, Redis, LangGraph checkpointer
   utils/            MCP client helpers, PDF upload to the chunking API
 chunking_api/       FastAPI service: PDF -> chunks (Docling), text -> pieces, Dockerfile
-mcp_server/         read-only MCP server over the stock table, Dockerfile
+mcp_server/         read-only MCP server over the products and inventory tables, Dockerfile
 migrations/         Alembic migrations (tables + seed data)
 data/docs/          the store document for RAG
 docker-compose.yml  all services: migrate, backend, mcp, chunking-api, postgres, redis

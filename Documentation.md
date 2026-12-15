@@ -34,7 +34,7 @@ flowchart TB
         end
         mcp["mcp<br/>MCP server over HTTP<br/>mcp_server/server.py<br/>read-only tools"]
         chunk["chunking-api<br/>FastAPI + Docling<br/>/chunk  /split"]
-        pg[("PostgreSQL<br/>stock, staff,<br/>graph checkpoints")]
+        pg[("PostgreSQL<br/>products, inventory, staff,<br/>graph checkpoints")]
         redis[("Redis<br/>active conversation<br/>per customer")]
         chroma[("ChromaDB<br/>store documents<br/>+ admin info")]
     end
@@ -71,11 +71,11 @@ flowchart LR
     auth -->|buy| buy["buy<br/>agent + search_stock"] --> val["validate_order<br/>(code)"] --> price["calculate_price<br/>(code)"] --> confirm["confirm_order<br/>⏸ wait for customer"]
     confirm --> ans{"classify_answer<br/>(LLM)"}
     ans -->|change| change["change_order"] --> val
-    ans -->|confirm| pay["payment<br/>⏸ Pay / Cancel buttons"] --> done["confirm_buy<br/>stock − items"] --> e4([reply])
+    ans -->|confirm| pay["payment<br/>⏸ Pay / Cancel buttons"] --> done["confirm_buy<br/>inventory − items"] --> e4([reply])
     ans -->|cancel| cancel["cancel_order"] --> e5([reply])
     ans -->|other| other["answer_other"] --> classify
 
-    auth -->|add_stock, admin| addstock["add_stock<br/>agent + search_stock"] --> vs["validate_stock<br/>(code)"] --> sc["stock_confirm<br/>⏸ Confirm / Cancel"] --> asd["add_stock_done<br/>stock + items"] --> e6([reply])
+    auth -->|add_stock, admin| addstock["add_stock<br/>agent + search_stock"] --> vs["validate_stock<br/>(code)"] --> sc["stock_confirm<br/>⏸ Confirm / Cancel"] --> asd["add_stock_done<br/>inventory + items"] --> e6([reply])
 
     auth -->|add_info, admin| split["add_info<br/>split_text tool"] --> simp["add_info_simplify<br/>(LLM)"] --> head["add_info_heading<br/>get_headings tool"] --> save["add_info_save<br/>(code)"] --> e7([reply])
 ```
@@ -139,12 +139,12 @@ Example (one order):
 - **confirm_order**: the graph pauses (`interrupt`) and shows the priced order. The customer's answer
   is classified (confirm / cancel / change / other); "add 2 hummus" changes the order and loops
   back to validation.
-- **payment**: a second pause with Pay / Cancel buttons. **confirm_buy** then removes the items from
-  stock in one transaction (`WHERE quantity >= q`), so two customers can't buy the last item.
+- **payment**: a second pause with Pay / Cancel buttons. **confirm_buy** then removes the items from the
+  `inventory` table in one transaction (`WHERE quantity >= q`), so two customers can't buy the last item.
 
 ### Add stock (admins, `confirm_add_stock.py`)
 The same extraction and validation as buying (without the stock check), then a Confirm button, then
-the items are *added* to stock in one transaction.
+the items are *added* to the `inventory` table in one transaction (a row is created for a product that has none yet).
 
 ### Store questions: RAG (`nodes/respone_get_info.py`)
 The question is embedded and the closest chunks are fetched from ChromaDB. Chunks farther than a
@@ -169,14 +169,14 @@ A separate FastAPI service: `POST /chunk` turns a PDF into chunks (Docling conve
 `POST /split` splits one string with parameters given in the request.
 
 ### MCP server (`mcp_server/server.py`)
-A FastMCP server over the stock table. In Docker it is its own service (`mcp`, HTTP on port
+A FastMCP server over the `products` and `inventory` tables. In Docker it is its own service (`mcp`, HTTP on port
 8002, `MCP_URL`); run locally without `MCP_URL`, the backend starts it as a subprocess (stdio). It is
 **read-only**: `search_stock`, `get_stock_item`, `list_stock`.
 
 ### Storage
 | Store | Holds |
 |---|---|
-| PostgreSQL (SQLite locally) | `stock`, `staff`, and the LangGraph checkpoints (paused orders) |
+| PostgreSQL (SQLite locally) | `products` (what the store sells: name, category, price, container), `inventory` (how many containers of each product are in stock), `staff`, and the LangGraph checkpoints (paused orders) |
 | ChromaDB | the store document's chunks and admin-added information |
 | Redis | which conversation each customer is in now (expires after 24 h) |
 
