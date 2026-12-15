@@ -99,6 +99,37 @@ Every message goes through one graph:
    table *in code*; non-admins go to `deny`.
 3. The handler for the type runs (below).
 
+### Conversations: `run_graph` and the interaction id
+`run_graph` (`backend/graph.py`) is the entry point: the Discord bot calls it for every message
+and button click. It decides whether the message **starts a new run** of the graph or **answers a
+run that is paused** (an order waiting for "continue", or for the Pay button).
+
+Each run gets an **interaction id** (a random `uuid4`), created when the run starts. It links
+three places:
+
+| Where | Key | Purpose |
+|---|---|---|
+| Checkpointer (PostgreSQL) | `thread_id = <channel>:<user>:<interaction id>` | the run's saved state: the order, where it paused. A new id = a clean state |
+| Redis | `interaction:<channel>:<user>` → interaction id (24 h TTL) | which run a *typed* message continues. Set when the graph pauses, cleared when it ends |
+| Discord button | `custom_id = btn:<button>:<user>:<interaction id>` | a click resumes *exactly* the run it was shown for, only by the user who ordered, even after a restart |
+
+How a message is handled:
+1. Find the active interaction id: from the button, or from Redis.
+2. If that run is paused, resume it with the message (`Command(resume=...)`); otherwise create a
+   new id and start the graph from `classify`. A click on a run that is no longer waiting gets
+   "This order is no longer waiting for an answer."
+3. If the graph paused again, save the id in Redis as active and return the question (with
+   buttons); if it finished, clear the active id and return the reply.
+
+Example (one order):
+
+| Message | Interaction id | Redis active | Result |
+|---|---|---|---|
+| "I want 2 milk 3%" | new `A` | `A` | paused: "Your order: … continue?" |
+| "continue" | `A` (from Redis) | `A` | paused: Pay / Cancel buttons |
+| click **Pay** | `A` (from the button) | cleared | "Order confirmed" |
+| "When do you open?" | new `B` | — | answered at once |
+
 ### Orders (`nodes/buy_request_*.py`, `order_price.py`, `confirm_buy.py`)
 - **buy**: an agent finds every product with the `search_stock` MCP tool and returns an
   `Extraction`: product id, the number and the word the customer wrote ("6 eggs", "500 g").
@@ -149,6 +180,19 @@ A FastMCP server over the stock table. In Docker it is its own service (`mcp`, H
 | ChromaDB | the store document's chunks and admin-added information |
 | Redis | which conversation each customer is in now (expires after 24 h) |
 
+### Database migrations (Alembic, `migrations/`)
+The SQL tables and their seed data (the products and the first admin) are created by Alembic
+migrations, never by hand. Each change to the schema is one migration file, applied in order, and
+Alembic records which ones the database already has. So the same steps build the database on
+SQLite (local) and PostgreSQL (Docker), and running them again changes nothing.
+
+- **Docker:** a one-off `migrate` service runs `alembic upgrade head` and exits; `backend` and
+  `mcp` start only after it succeeded. To apply a new migration: `docker compose run --rm migrate`.
+- **Locally:** the backend applies them at startup.
+- **Adding one:** change `database/models.py`, then `alembic revision --autogenerate -m "..."`.
+
+LangGraph's checkpoint tables are managed by the checkpointer itself, so the migrations skip them.
+
 ## Tools
 
 | Tool | Used by | Backed by | Writes? |
@@ -190,6 +234,10 @@ graph node, after validation and after the user confirms.
 - **Catalog through a tool, not in the prompt.** The buy extraction finds products with
   `search_stock` instead of reading the whole catalog in its prompt; the result is still checked
   against the real catalog in code.
+
+- **Migrations as their own step.** A one-off `migrate` container runs before the services that
+  use the tables, so the MCP server never starts against a database without them, and a failed
+  migration stops the start instead of failing later at the first request.
 
 ## Challenges
 

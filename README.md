@@ -7,7 +7,25 @@ A Discord assistant for a supermarket, built with LangChain and LangGraph on a l
 - **Admins** (staff with the admin role) add stock and add new store information, which is
   cleaned, split and saved to the knowledge base.
 
-Architecture: [ARCHITECTURE.md](ARCHITECTURE.md) · Components, tools and decisions: [Documentation.md](Documentation.md)
+Architecture diagrams: [ARCHITECTURE.md](ARCHITECTURE.md) · Components, tools, integrations,
+challenges and decisions: [Documentation.md](Documentation.md)
+
+## How it works
+
+```
+Discord ──► backend (FastAPI + bot) ──► LangGraph flow
+                                          ├─ classify the request (LLM, Pydantic)
+                                          ├─ admin check (staff table, in code)
+                                          ├─ questions ─► RAG over ChromaDB
+                                          ├─ stock / orders ─► agents with MCP tools ─► PostgreSQL
+                                          └─ add info ─► chunking API tool ─► ChromaDB
+              Ollama (host): qwen3:4b-instruct + nomic-embed-text
+```
+
+- The LLM only reads language; **code** checks ids, converts amounts, prices orders and writes to
+  the database, in one transaction, **after the user confirms** (Continue → Pay, or Confirm).
+- Orders pause and wait for the customer (LangGraph `interrupt()` + a checkpointer), so a
+  conversation survives a restart.
 
 ## Requirements
 
@@ -35,7 +53,7 @@ docker compose up -d --build
 | backend | http://localhost:8000 (`/health`) | FastAPI + the Discord bot |
 | chunking-api | http://localhost:8001/docs | PDF and text chunking |
 | mcp | http://localhost:8002/mcp | read-only MCP server over the stock table |
-| migrate | (exits) | runs the database migrations once |
+| migrate | (exits when done) | runs the database migrations, then backend and mcp start |
 | postgres | localhost:5432 | stock, staff, paused conversations |
 | redis | localhost:6379 | the active conversation per customer |
 
@@ -47,7 +65,8 @@ On the first start:
 
 Run migrations again (e.g. after adding one): `docker compose run --rm migrate`
 
-Logs: `docker compose logs -f backend` · Stop: `docker compose down` (add `-v` to delete the data).
+Logs: `docker compose logs -f backend` · Status: `docker compose ps -a` (`migrate` shows
+"Exited (0)": that is normal) · Stop: `docker compose down` (add `-v` to delete all the data).
 
 ## Run locally (without Docker for the Python code)
 
@@ -64,14 +83,19 @@ python chunking_api/main.py                 # terminal 1: http://127.0.0.1:8001
 python backend/main.py                      # terminal 2: http://127.0.0.1:8000
 ```
 
-With `SQL_HOST` empty, the backend uses a local SQLite file (`store.db`) instead of PostgreSQL.
+- With `SQL_HOST` empty, the backend uses a local SQLite file (`store.db`) instead of PostgreSQL,
+  and runs the migrations itself at startup.
+- With `MCP_URL` empty, the backend starts the MCP server itself (stdio). To run it as its own
+  HTTP server instead: `MCP_TRANSPORT=http python mcp_server/server.py` (port 8002) and set
+  `MCP_URL=http://localhost:8002/mcp` in `backend/.env`.
 
 ## Admins
 
 Admin-only requests (add stock, add info) check the `staff` table. The migration
 `migrations/versions/f026bc9762c5_seed_admin_staff.py` seeds the first admin; change its Discord
 user id to yours (Discord → Settings → Advanced → Developer Mode, then right-click your name →
-Copy User ID) before the first start.
+Copy User ID) before the first start. Non-admins who ask for these get "Sorry, only staff admins
+can do that."
 
 ## Try it in Discord
 
@@ -85,16 +109,27 @@ Copy User ID) before the first start.
 | `We received 20 cartons of milk 3%` (admin) | **Confirm** button → stock is increased |
 | `add info: the store manager's name is Dan` (admin) | saved to the knowledge base with a heading |
 
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| The bot doesn't answer | `DISCORD_TOKEN` set? **Message Content Intent** on? `docker compose logs backend` |
+| `Connection refused` to Ollama | Ollama running on the host? (`ollama list`); in Docker it is `host.docker.internal:11434` |
+| Backend or mcp doesn't start | `docker compose logs migrate`: a failed migration stops them |
+| First start is slow | the chunking API downloads Docling's models once (kept in the `hf-models` volume) |
+| Answers are slow | every request makes several LLM calls; a GPU for Ollama helps a lot |
+
 ## Project layout
 
 ```
-backend/            FastAPI app, Discord bot, LangGraph flow (graph.py)
+backend/            FastAPI app, Discord bot, LangGraph flow (graph.py), Dockerfile
   nodes/            the graph's steps: classification, orders, stock, add info, RAG answers
   database/         SQL models, Chroma vector DB, Redis, LangGraph checkpointer
   utils/            MCP client helpers, PDF upload to the chunking API
-chunking_api/       FastAPI service: PDF -> chunks (Docling), text -> pieces
-mcp_server/         read-only MCP server over the stock table
+chunking_api/       FastAPI service: PDF -> chunks (Docling), text -> pieces, Dockerfile
+mcp_server/         read-only MCP server over the stock table, Dockerfile
 migrations/         Alembic migrations (tables + seed data)
 data/docs/          the store document for RAG
-docker-compose.yml
+docker-compose.yml  all services: migrate, backend, mcp, chunking-api, postgres, redis
+README.md · ARCHITECTURE.md · Documentation.md
 ```
