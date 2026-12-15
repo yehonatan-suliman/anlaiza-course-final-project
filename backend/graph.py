@@ -10,6 +10,7 @@
                                                     |   confirm -> payment (Pay/Cancel buttons) -> confirm_buy | cancel_order -> END
                                                     |   cancel  -> cancel_order -> END
                                                     +-- change  -> change_order
+                                                        undo    -> undo_change (the order before the last change) -> confirm_order
                                                         other   -> answer_other (drops the order) -> classify
 
 add_stock (admins) -> validate_stock -> stock_confirm (Confirm/Cancel buttons) -> add_stock_done | cancel_order -> END
@@ -37,6 +38,7 @@ from typing import Annotated, TypedDict
 import httpx
 from database import interaction_store
 from database.vector_db import db
+from langchain_core.messages import BaseMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
@@ -94,6 +96,8 @@ class GraphState(TypedDict, total=False):
     info_params: dict | None       # add_info: the split parameters used (SplitParams)
     info_texts: list[str] | None   # add_info: full texts (heading + piece), waiting for add_info_save
     info_metadatas: list[dict] | None  # add_info: their metadata (nodes/add_info_structure.py to_records)
+    history: list[BaseMessage]  # the last Discord messages before this one (HumanMessage / AIMessage), for buy / add_stock
+    previous_orders: list[dict]  # the orders replaced by each change, oldest first (for undo)
     answer: str         # the customer's answer to the confirmation question
     answer_intent: AnswerIntent  # what that answer means: confirm / cancel / change / other
     # What each node did, in order. operator.add: every node's {"log": [...]} is appended
@@ -104,7 +108,7 @@ class GraphState(TypedDict, total=False):
 # ---------- nodes ----------
 
 def classify_node(state: GraphState) -> GraphState:
-    request_type = classify_request(state["text"]).request_type
+    request_type = classify_request(state["text"], state.get("history")).request_type
     return {"request_type": request_type, **_log("classify", "user=%s -> %s", state["user_id"], request_type)}
 
 
@@ -124,7 +128,7 @@ def _order_lines(order: BuyRequest) -> str:
 async def buy_node(state: GraphState) -> GraphState:
     """Step 1: the LLM structures the order (not checked yet)."""
     catalog = await load_catalog()
-    extraction = await structure_buy_request(state["text"], catalog)
+    extraction = await structure_buy_request(state["text"], catalog, history=state.get("history"))
     # order=None: a new order, not a correction
     return {
         "extraction": extraction.model_dump(), "catalog": list(catalog.values()), "order": None,
@@ -148,6 +152,8 @@ def validate_order_node(state: GraphState) -> Command:
             current = BuyRequest.model_validate(state["order"])
             note = order.unclear or "I didn't understand the change."
             order = current.model_copy(update={"unclear": f"{note} Your order is still as below."})
+        else:  # the change worked: remember the order it replaces, for undo
+            done["previous_orders"] = [*state.get("previous_orders", []), state["order"]]
     elif not order.items:  # a new order with nothing we could use
         reply = order.unclear or "Sorry, I couldn't find any products in your message."
         return Command(goto=END, update={**done, "catalog": None, "reply": reply})
@@ -190,7 +196,7 @@ def confirm_order_node(state: GraphState) -> GraphState:
 async def classify_answer_node(state: GraphState) -> GraphState:
     """The LLM decides what the customer's answer means (nodes/answer_classification.py)."""
     order = PricedOrder.model_validate(state["order"])
-    intent = await classify_answer(state["answer"], _order_lines(order))
+    intent = await classify_answer(state["answer"], _order_lines(order), state.get("history"))
     return {"answer_intent": intent, **_log("classify_answer", "user=%s answer=%r -> %s",
                                             state["user_id"], _short(state["answer"]), intent)}
 
@@ -203,11 +209,29 @@ async def change_order_node(state: GraphState) -> GraphState:
     """A correction: the LLM gets the current order + the change; validate_order checks the result."""
     order = BuyRequest.model_validate(state["order"])
     catalog = await load_catalog()
-    extraction = await structure_buy_request(state["answer"], catalog, current=order)
+    extraction = await structure_buy_request(state["answer"], catalog, current=order, history=state.get("history"))
     return {
         "extraction": extraction.model_dump(), "catalog": list(catalog.values()),
         **_log("change_order", "user=%s change=%r extracted=%s", state["user_id"], _short(state["answer"]),
                [(i.product_id, i.amount, i.unit_word) for i in extraction.items]),
+    }
+
+
+def undo_change_node(state: GraphState) -> GraphState:
+    """'I was wrong, go back': the order as it was before the last change, from previous_orders
+    (code, no LLM). confirm_order then shows it again."""
+    previous = state.get("previous_orders") or []
+    if not previous:
+        order = PricedOrder.model_validate(state["order"])
+        note = "There's nothing to undo: you haven't changed the order yet."
+        return {"order": order.model_copy(update={"unclear": note}).model_dump(),
+                **_log("undo_change", "user=%s nothing to undo", state["user_id"])}
+    order = PricedOrder.model_validate(previous[-1])
+    return {
+        "order": order.model_copy(update={"unclear": "I undid your last change."}).model_dump(),
+        "previous_orders": previous[:-1],
+        **_log("undo_change", "user=%s back to %s", state["user_id"],
+               [(i.product_id, i.quantity) for i in order.items]),
     }
 
 
@@ -241,7 +265,7 @@ def confirm_buy_node(state: GraphState) -> GraphState:
 async def add_stock_node(state: GraphState) -> GraphState:
     """add_stock step 1: the LLM structures what the staff member received (like buy_node)."""
     catalog = await load_catalog()
-    extraction = await structure_stock_request(state["text"], catalog)
+    extraction = await structure_stock_request(state["text"], catalog, history=state.get("history"))
     return {
         "extraction": extraction.model_dump(), "catalog": list(catalog.values()), "order": None,
         **_log("add_stock", "user=%s extracted=%s", state["user_id"],
@@ -365,6 +389,7 @@ def build_graph() -> StateGraph:
     graph.add_node("classify_answer", classify_answer_node)
     graph.add_node("cancel_order", cancel_order_node)
     graph.add_node("change_order", change_order_node)
+    graph.add_node("undo_change", undo_change_node)
     graph.add_node("answer_other", answer_other_node)
     graph.add_node("payment", payment_node, destinations=("confirm_buy", "cancel_order", "payment"))
     graph.add_node("confirm_buy", confirm_buy_node)
@@ -394,6 +419,7 @@ def build_graph() -> StateGraph:
     graph.add_conditional_edges("classify_answer", route_answer, list(ANSWER_ROUTES.values()))
     graph.add_edge("cancel_order", END)
     graph.add_edge("change_order", "validate_order")
+    graph.add_edge("undo_change", "confirm_order")
     graph.add_edge("answer_other", "classify")  # start over with the new message
     graph.add_edge("confirm_buy", END)
     graph.add_edge("add_stock", "validate_stock")
@@ -419,6 +445,7 @@ async def run_graph(
     text: str | dict,
     channel_id: str | int | None = None,
     interaction_id: str | None = None,
+    history: list[BaseMessage] | None = None,
 ) -> str | dict:
     """Run the flow for one message and return the reply text.
 
@@ -453,9 +480,12 @@ async def run_graph(
     log.info("run %s: thread=%s text=%r", "resume" if resume else "start", thread_id, _short(text))
     try:
         if resume:
-            result = await app_graph.ainvoke(Command(resume=text), config)
+            # a typed answer brings fresh history (e.g. the order before the last change, for 'undo')
+            resume_cmd = Command(resume=text, update={"history": history}) if history else Command(resume=text)
+            result = await app_graph.ainvoke(resume_cmd, config)
         else:
-            result = await app_graph.ainvoke({"user_id": str(user_id), "text": text}, config)
+            result = await app_graph.ainvoke(
+                {"user_id": str(user_id), "text": text, "history": history or []}, config)
     except Exception:
         log.exception("run failed: thread=%s after %.1fs", thread_id, time.perf_counter() - start)
         raise

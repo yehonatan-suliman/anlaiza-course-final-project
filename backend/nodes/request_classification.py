@@ -1,7 +1,8 @@
 """Classifies a user message into one of five request types with a local Ollama LLM."""
 from typing import Literal
 
-from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.messages import BaseMessage
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_ollama import ChatOllama
 from my_init import settings
 from pydantic import BaseModel, Field
@@ -43,8 +44,12 @@ _prompt = ChatPromptTemplate.from_messages([
         "\"How many bananas are left?\" -> stock_question\n"
         "\"Is the whole wheat bread available?\" -> stock_question\n"
         "\"When do you open on Friday?\" -> get_info\n"
-        "\"How much is delivery?\" -> get_info"
+        "\"How much is delivery?\" -> get_info\n\n"
+        "The chat may start with earlier messages. Classify the LAST message, using the earlier ones "
+        "to understand it: a short answer to the assistant's question continues that request "
+        "(the assistant asked 'Which milk do you want?' and the user answers '1%' -> buy)."
     )),
+    MessagesPlaceholder("history", optional=True),  # earlier request + reply pairs, for context
     ("human", "{text}"),
 ])
 
@@ -57,7 +62,8 @@ _llm = ChatOllama(
 _classifier = _prompt | _llm.with_structured_output(RequestClassification)
 
 
-def classify_request(text: str) -> RequestClassification:
-    """Return the request type of `text` as a validated Pydantic object."""
-    response = _classifier.invoke({"text": text})
+def classify_request(text: str, history: list[BaseMessage] | None = None) -> RequestClassification:
+    """Return the request type of `text` as a validated Pydantic object.
+    history: earlier chat messages (HumanMessage / AIMessage), only to understand `text`."""
+    response = _classifier.invoke({"text": text, "history": history or []})
     return response

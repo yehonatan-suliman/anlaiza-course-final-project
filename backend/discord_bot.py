@@ -1,5 +1,6 @@
 import discord
 from graph import run_graph
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 intents = discord.Intents.default()
 intents.message_content = True  # must also be enabled in the Developer Portal
@@ -75,7 +76,8 @@ async def send_long(channel, text: str):
         await channel.send(text[i : i + 2000])
 
 
-async def run_and_reply(channel, user_id: int, text: str | dict, interaction_id: str | None = None):
+async def run_and_reply(channel, user_id: int, text: str | dict, interaction_id: str | None = None,
+                        history: list[BaseMessage] | None = None):
     """Run (or resume) the graph and send its reply.
 
     If the graph paused with buttons (payment_node), the question is sent with the buttons;
@@ -83,7 +85,7 @@ async def run_and_reply(channel, user_id: int, text: str | dict, interaction_id:
     """
     async with channel.typing():
         try:
-            reply = await run_graph(user_id, text, channel.id, interaction_id)
+            reply = await run_graph(user_id, text, channel.id, interaction_id, history=history)
         except Exception as e:
             reply = f"Error talking to the assistant: {e}"
 
@@ -104,4 +106,29 @@ async def on_ready():
 async def on_message(message: discord.Message):
     if message.author.bot:
         return
-    await run_and_reply(message.channel, message.author.id, message.content)
+    history = await recent_messages(message)
+    await run_and_reply(message.channel, message.author.id, message.content, history=history)
+
+
+HISTORY_EXCHANGES = 3  # how many earlier request + reply pairs the graph gets, for context
+
+
+async def recent_messages(message: discord.Message) -> list[BaseMessage]:
+    """The user's last HISTORY_EXCHANGES requests that the bot answered, each followed by the
+    bot's reply: [HumanMessage, AIMessage, ...], oldest first, without the current message.
+
+    A request with no bot reply after it is skipped. A reply sent in several Discord messages
+    (send_long) is joined back into one AIMessage. Other users' messages are ignored.
+    """
+    pairs: list[tuple[HumanMessage, AIMessage]] = []
+    reply_parts: list[str] = []  # bot messages seen since the last user message (newest first)
+    async for m in message.channel.history(limit=50, before=message):  # newest first
+        if m.author == client.user and m.content:
+            reply_parts.append(m.content)
+        elif m.author.id == message.author.id and m.content and reply_parts:  # an answered request
+            pairs.append((HumanMessage(m.content), AIMessage("\n".join(reversed(reply_parts)))))
+            reply_parts = []
+            if len(pairs) == HISTORY_EXCHANGES:
+                break
+        # the user's requests with no reply after them are skipped
+    return [msg for pair in reversed(pairs) for msg in pair]

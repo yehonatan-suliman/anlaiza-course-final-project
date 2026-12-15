@@ -33,6 +33,7 @@ ANSWER_ROUTES: dict[str, str] = {
     "confirm": "payment",  # second confirmation: the Pay button (nodes/confirm_buy.py)
     "cancel": "cancel_order",
     "change": "change_order",
+    "undo": "undo_change",  # back to the order before the last change (code, no LLM)
     "other": "answer_other",
 }
 
