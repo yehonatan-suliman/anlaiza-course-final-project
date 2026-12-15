@@ -3,9 +3,8 @@ from typing import Literal
 
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_ollama import ChatOllama
-from pydantic import BaseModel, Field
-
 from my_init import settings
+from pydantic import BaseModel, Field
 
 RequestType = Literal["buy", "add_stock", "add_info", "get_info", "stock_question"]
 

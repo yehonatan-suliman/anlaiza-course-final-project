@@ -19,14 +19,13 @@ import uuid
 from typing import Literal
 
 import httpx
+from database.vector_db import db
 from langchain.agents import create_agent
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.tools import tool
 from langchain_ollama import ChatOllama
-from pydantic import BaseModel, Field
-
-from database.vector_db import db
 from my_init import settings
+from pydantic import BaseModel, Field
 
 SPLIT_METHOD = "admin_split"
 DEFAULT_HEADING = "Store information"

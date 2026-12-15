@@ -1,8 +1,7 @@
 """Answers get_info requests from the store documents in the vector DB (RAG)."""
+from database.vector_db import db
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_ollama import ChatOllama
-
-from database.vector_db import db
 from my_init import settings
 
 NO_INFO_REPLY = "Sorry, I don't have that information."

@@ -35,15 +35,24 @@ from datetime import datetime
 from typing import Annotated, TypedDict
 
 import httpx
+from database import interaction_store
+from database.vector_db import db
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
-
-from database import interaction_store
-from database.vector_db import db
-from nodes.add_info_structure import SplitParams, heading_info, simplify_info, split_info, to_records
+from nodes.add_info_structure import (
+    SplitParams,
+    heading_info,
+    simplify_info,
+    split_info,
+    to_records,
+)
 from nodes.answer_classification import AnswerIntent, classify_answer
-from nodes.buy_request_structure import Extraction, structure_buy_request, structure_stock_request
+from nodes.buy_request_structure import (
+    Extraction,
+    structure_buy_request,
+    structure_stock_request,
+)
 from nodes.buy_request_validation import BuyRequest, validate_buy_request
 from nodes.confirm_add_stock import confirm_add_stock, stock_confirm_node, stock_lines
 from nodes.confirm_buy import OutOfStockError, confirm_buy, payment_node

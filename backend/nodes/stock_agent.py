@@ -6,15 +6,10 @@
   model can't claim an update that never happened.
 The caller's user_id is injected by the code, never chosen by the LLM.
 """
-import json
-from typing import Literal
 
 from fastmcp import Client
 from langchain.agents import create_agent
-from langchain_core.tools import tool
 from langchain_ollama import ChatOllama
-from pydantic import BaseModel, Field
-
 from my_init import settings
 from utils.mcp_tools import get_mcp_tools, mcp_client
 

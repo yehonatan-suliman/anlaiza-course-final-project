@@ -7,11 +7,9 @@ invent prices: step 2 (buy_request_validation.py) checks and converts the result
 """
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_ollama import ChatOllama
-from pydantic import BaseModel, Field
-
 from my_init import settings
 from nodes.buy_request_validation import BuyRequest, container_size, containers_word
-
+from pydantic import BaseModel, Field
 
 # ---------- what the LLM fills ----------
 

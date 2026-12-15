@@ -1,8 +1,7 @@
 """Routing helpers (conditional edges) for the graph: incoming requests and order answers."""
-from sqlalchemy import select
-
 from database.models import Staff
 from database.sql_db import SessionLocal
+from sqlalchemy import select
 
 ADMIN_ROLE = "admin"
 

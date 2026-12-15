@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, Field
 
 if TYPE_CHECKING:  # only for type hints: buy_request_structure imports this module
-    from nodes.buy_request_structure import Extraction, ExtractedItem
+    from nodes.buy_request_structure import ExtractedItem, Extraction
 
 
 # ---------- the validated order ----------

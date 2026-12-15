@@ -1,5 +1,4 @@
 import httpx
-
 from my_init import settings
 
 

@@ -1,5 +1,4 @@
 import discord
-
 from graph import run_graph
 
 intents = discord.Intents.default()
