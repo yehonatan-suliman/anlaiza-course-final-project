@@ -68,14 +68,14 @@ flowchart LR
     auth -->|stock_question| agent["agent +<br/>MCP tools"] --> e2([reply])
     auth -->|not admin| deny["deny"] --> e3([reply])
 
-    auth -->|buy| buy["buy<br/>agent + search_stock"] --> val["validate_order<br/>(code)"] --> price["calculate_price<br/>(code)"] --> confirm["confirm_order<br/>⏸ wait for customer"]
+    auth -->|buy| buy["buy<br/>AI: split → match → amount"] --> val["validate_order<br/>(code)"] --> price["calculate_price<br/>(code)"] --> confirm["confirm_order<br/>⏸ wait for customer"]
     confirm --> ans{"classify_answer<br/>(LLM)"}
     ans -->|change| change["change_order"] --> val
     ans -->|confirm| pay["payment<br/>⏸ Pay / Cancel buttons"] --> done["confirm_buy<br/>inventory − items"] --> e4([reply])
     ans -->|cancel| cancel["cancel_order"] --> e5([reply])
     ans -->|other| other["answer_other"] --> classify
 
-    auth -->|add_stock, admin| addstock["add_stock<br/>agent + search_stock"] --> vs["validate_stock<br/>(code)"] --> sc["stock_confirm<br/>⏸ Confirm / Cancel"] --> asd["add_stock_done<br/>inventory + items"] --> e6([reply])
+    auth -->|add_stock, admin| addstock["add_stock<br/>AI: split → match → amount"] --> vs["validate_stock<br/>(code)"] --> sc["stock_confirm<br/>⏸ Confirm / Cancel"] --> asd["add_stock_done<br/>inventory + items"] --> e6([reply])
 
     auth -->|add_info, admin| split["add_info<br/>split_text tool"] --> simp["add_info_simplify<br/>(LLM)"] --> head["add_info_heading<br/>get_headings tool"] --> save["add_info_save<br/>(code)"] --> e7([reply])
 ```
@@ -131,8 +131,15 @@ Example (one order):
 | "When do you open?" | new `B` | — | answered at once |
 
 ### Orders (`nodes/buy_request_*.py`, `order_price.py`, `confirm_buy.py`)
-- **buy**: an agent finds every product with the `search_stock` MCP tool and returns an
-  `Extraction`: product id, the number and the word the customer wrote ("6 eggs", "500 g").
+- **buy** (`buy_request_structure.py`): three small AI steps, each with one job.
+  1. *split*: the message, with the last 3 Discord request/reply pairs as context, becomes one short
+     text per item ("6 eggs and a 6-pack of water" → `["6 eggs", "a 6-pack of water"]`; "the same as
+     before" → the earlier items).
+  2. *match* (per item): the ids of the catalog products the item could mean. Code decides: one id
+     → found, several → "Which milk do you want: …?", none → "We don't sell pizza."
+  3. *amount* (per item, knowing the product): the number and what it counts ("a 6-pack of water"
+     → 1 pack, "half a kilo of cheese" → 0.5 kg).
+  Steps 2–3 run for all items at once. The questions are written by code, so the model can't invent them.
 - **validate_order** (code, no LLM): the id must exist; the amount is converted to containers with
   the real container sizes ("6 eggs" with cartons of 12 → a question, not a guess); stock is checked.
 - **calculate_price** (code): prices come from the database, never from the LLM.
@@ -197,7 +204,7 @@ LangGraph's checkpoint tables are managed by the checkpointer itself, so the mig
 
 | Tool | Used by | Backed by | Writes? |
 |---|---|---|---|
-| `search_stock(query)` | buy / add-stock extraction, stock agent | MCP server | no |
+| `search_stock(query)` | stock agent | MCP server | no |
 | `get_stock_item(product_name)` | stock agent | MCP server | no |
 | `list_stock(category)` | stock agent, catalog loading | MCP server | no |
 | `split_text(info, chunk_size, ...)` | add_info | chunking API `/split` | no |
@@ -231,9 +238,11 @@ graph node, after validation and after the user confirms.
   the real container size, and asks instead of guessing when it isn't exact.
 - **Chunking as its own service.** Docling and PyTorch are large; keeping them out of the backend
   keeps the backend image small and lets `/split` serve the add-info tool too.
-- **Catalog through a tool, not in the prompt.** The buy extraction finds products with
-  `search_stock` instead of reading the whole catalog in its prompt; the result is still checked
-  against the real catalog in code.
+- **Understanding split into small AI steps; exact work in code.** Reading the customer (which
+  items, which product, how much) is done by the model, one small job per call, which a small local
+  model handles much better than one big prompt. Everything exact (ids exist, unit conversion,
+  stock, prices, the questions to the customer) is code. A tool search for products was tried and
+  was less accurate with the local model.
 
 - **Migrations as their own step.** A one-off `migrate` container runs before the services that
   use the tables, so the MCP server never starts against a database without them, and a failed

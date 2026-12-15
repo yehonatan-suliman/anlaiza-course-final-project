@@ -41,6 +41,7 @@ _UNITS = {
     "kilogram": ("mass", 1000), "kilograms": ("mass", 1000),
     "ml": ("volume", 1), "l": ("volume", 1000), "liter": ("volume", 1000), "liters": ("volume", 1000),
     "litre": ("volume", 1000), "litres": ("volume", 1000),
+    "dozen": ("count", 12), "dozens": ("count", 12),  # '1 dozen eggs' = 12 eggs
 }
 
 _CONTAINER_WORDS = {
@@ -131,8 +132,11 @@ def _stock_problem(product: dict, quantity: float) -> str | None:
 
 def validate_buy_request(extraction: Extraction, catalog: dict[int, dict], check_stock: bool = True) -> BuyRequest:
     """Turn the LLM's extraction into a checked order: real products, quantities in containers,
-    and enough in stock (unless check_stock=False, for add_stock). Items that fail a check are left out and explained in `unclear`."""
-    items, notes, unknown = [], [], []
+    and enough in stock (unless check_stock=False, for add_stock). Items that fail a check are left out and explained in `unclear`.
+    The same product listed twice (e.g. 'add more water' -> the LLM repeats the water) becomes one
+    item with the quantities added up; the stock is checked against that total."""
+    totals: dict[int, float] = {}  # product id -> containers, in the order first listed
+    notes, unknown = [], []
     for item in extraction.items:
         product = catalog.get(item.product_id)
         if product is None:  # made-up id
@@ -141,11 +145,17 @@ def validate_buy_request(extraction: Extraction, catalog: dict[int, dict], check
         quantity = _to_containers(item, product)
         if isinstance(quantity, str):
             notes.append(quantity)
-        elif check_stock and (problem := _stock_problem(product, quantity)):
+        else:
+            totals[product["id"]] = totals.get(product["id"], 0) + quantity
+
+    items = []
+    for product_id, quantity in totals.items():
+        product = catalog[product_id]
+        if check_stock and (problem := _stock_problem(product, quantity)):
             notes.append(problem)
         else:
             # The name comes from the catalog, not from the LLM
-            items.append(OrderItem(product_id=product["id"], product_name=product["name"], quantity=quantity))
+            items.append(OrderItem(product_id=product_id, product_name=product["name"], quantity=quantity))
 
     if unknown:
         notes.append(f"I couldn't find these in our store: {', '.join(unknown)}.")
