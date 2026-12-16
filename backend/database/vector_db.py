@@ -1,32 +1,18 @@
-"""Small, JSON-persisted vector store with exact Euclidean nearest-neighbor search."""
-import json, math, os
-from dataclasses import dataclass
+"""ChromaDB vector store (persisted in settings.db_path), embeddings from Ollama.
+
+- reference: the store document's chunks and admin-added information (RAG answers).
+- products:  the catalog, for finding products by meaning (buy / add-stock matching).
+"""
 from pathlib import Path
-from typing import Iterable, Literal, Sequence
+from typing import Iterable
 
 from langchain_ollama import OllamaEmbeddings
 from my_init import settings
 from langchain_chroma import Chroma
 
 
-@dataclass(frozen=True)
-class VectorEntry:
-    text: str
-    vector: tuple[float, ...]
-
-
-@dataclass(frozen=True)
-class SearchResult:
-    entry: VectorEntry
-    distance: float
-
-
 class VectorDB:
-    """Catalog entries dont persist to disk; reference furniture vectors stay in memory.
-
-    A linear scan is intentional for this small demonstration; it is not an ANN index.
-    The API app serializes writes with an asyncio.Lock to prevent lost updates.
-    """
+    """The app's Chroma collections (see the module docstring)."""
 
     def __init__(self, db_path: str | Path, embedding_model: str):
         self.embeddings = OllamaEmbeddings(
@@ -34,11 +20,6 @@ class VectorDB:
         )
         self.reference_vector = Chroma(
             collection_name="reference",
-            embedding_function=self.embeddings,
-            persist_directory=db_path,  # leave this out to keep it in memory only
-        )
-        self.questions_vector = Chroma(
-            collection_name="questions",
             embedding_function=self.embeddings,
             persist_directory=db_path,  # leave this out to keep it in memory only
         )
@@ -69,9 +50,6 @@ class VectorDB:
         """All distinct headings already stored in the reference collection (PDF chunks and admin entries)."""
         metadatas = self.reference_vector.get(include=["metadatas"])["metadatas"]
         return sorted({m["headings"] for m in metadatas if m and m.get("headings")})
-
-    def add_question(self, text: str, metadata: dict | None = None) -> None:
-        self.questions_vector.add_texts([text], metadatas=[metadata] if metadata else None)
 
     # ---------- products: semantic search over the catalog (buy / add-stock matching) ----------
 

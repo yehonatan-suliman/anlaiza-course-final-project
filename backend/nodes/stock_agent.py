@@ -1,13 +1,7 @@
-"""Stock handling through the MCP server (mcp_server/server.py, started over stdio per request).
+"""Stock questions: an agent that answers with the MCP server's read tools (mcp_server/server.py).
 
-- Stock questions: an agent that calls the MCP read tools.
-- Stock updates: the LLM only extracts {action, product, quantity} as structured output;
-  the code calls the MCP write tool and builds the reply from the real result, so the
-  model can't claim an update that never happened.
-The caller's user_id is injected by the code, never chosen by the LLM.
+Adding stock is not here: see nodes/confirm_add_stock.py (written in code, one transaction).
 """
-
-from fastmcp import Client
 from langchain.agents import create_agent
 from langchain_ollama import ChatOllama
 from my_init import settings
@@ -33,21 +27,6 @@ STOCK_QUESTION_PROMPT = (
 
 NO_ANSWER_REPLY = "Sorry, I couldn't find an answer to that."
 
-
-
-EXTRACT_PROMPT = (
-    "Extract the stock change from the staff member's message: the action "
-    "(add or remove), the product name, and the quantity."
-)
-
-
-async def _call(client: Client, name: str, args: dict) -> str:
-    """Call an MCP tool; return its text result, or the error message so the agent can react."""
-    try:
-        result = await client.call_tool(name, args)
-    except Exception as e:
-        return f"Error: {e}"
-    return "\n".join(block.text for block in result.content if hasattr(block, "text"))
 
 async def answer_stock_question(text: str) -> str:
     """Answer availability / quantity / price questions with an agent over the MCP read tools."""

@@ -1,8 +1,6 @@
 """SQL connection: PostgreSQL when SQL_HOST is set in .env, otherwise a local SQLite file."""
-from collections.abc import Iterator
-
 from sqlalchemy import create_engine, text
-from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from my_init import ROOT_DIR, settings
 
@@ -36,8 +34,3 @@ def init_db() -> None:
     config.attributes["configure_logger"] = False  # keep uvicorn's logging as is
     command.upgrade(config, "head")
 
-
-def get_session() -> Iterator[Session]:
-    """FastAPI dependency: `session: Session = Depends(get_session)`."""
-    with SessionLocal() as session:
-        yield session
