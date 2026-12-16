@@ -8,6 +8,7 @@ from discord_bot import client
 from fastapi import FastAPI
 from graph import init_graph
 from my_init import settings
+from utils.mcp_tools import load_catalog
 from utils.upload_data import build_references
 
 
@@ -22,6 +23,11 @@ async def lifespan(app: FastAPI):
         texts, metadatas = await build_references()
         await asyncio.to_thread(db.set_reference, texts, metadatas)
         print(f"Loaded {len(texts)} reference chunks into the vector DB")
+
+    # The products, for the buy / add-stock search by meaning (only new, renamed or removed ones are written)
+    catalog = await load_catalog()
+    await asyncio.to_thread(db.sync_products, catalog)
+    print(f"Product vector search ready ({len(catalog)} products)")
 
     # The checkpointer (paused orders) stays open while the app runs
     async with open_checkpointer() as checkpointer:

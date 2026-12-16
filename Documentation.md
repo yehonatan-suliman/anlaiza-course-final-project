@@ -135,8 +135,13 @@ Example (one order):
   1. *split*: the message, with the last 3 Discord request/reply pairs as context, becomes one short
      text per item ("6 eggs and a 6-pack of water" → `["6 eggs", "a 6-pack of water"]`; "the same as
      before" → the earlier items).
-  2. *match* (per item): the ids of the catalog products the item could mean. Code decides: one id
-     → found, several → "Which milk do you want: …?", none → "We don't sell pizza."
+  2. *match* (per item; the whole catalog is never in a prompt): an agent with one tool,
+     `search_products`, a vector search over the products in ChromaDB (`products` collection, by
+     meaning: "soda" → Cola, "beaf" → Ground beef, "meat" → the meats). The tool returns only the
+     results close to the best one ("eggs" → Eggs, not Butter). The agent returns the ids the item
+     could mean; code keeps only ids the search really showed, takes a product whose full name is
+     in the item directly, and decides: one id → found, several → "Which milk do you want: …?",
+     none → "We don't sell pizza."
   3. *amount* (per item, knowing the product): the number and what it counts ("a 6-pack of water"
      → 1 pack, "half a kilo of cheese" → 0.5 kg).
   Steps 2–3 run for all items at once. The questions are written by code, so the model can't invent them.
@@ -184,7 +189,7 @@ A FastMCP server over the `products` and `inventory` tables. In Docker it is its
 | Store | Holds |
 |---|---|
 | PostgreSQL (SQLite locally) | `products` (what the store sells: name, category, price, container), `inventory` (how many containers of each product are in stock), `staff`, and the LangGraph checkpoints (paused orders) |
-| ChromaDB | the store document's chunks and admin-added information |
+| ChromaDB | the store document's chunks and admin-added information; `products`: the catalog for search by meaning |
 | Redis | which conversation each customer is in now (expires after 24 h) |
 
 ### Database migrations (Alembic, `migrations/`)
@@ -205,6 +210,7 @@ LangGraph's checkpoint tables are managed by the checkpointer itself, so the mig
 | Tool | Used by | Backed by | Writes? |
 |---|---|---|---|
 | `search_stock(query)` | stock agent | MCP server | no |
+| `search_products(query)` | buy / add-stock match agent | ChromaDB (vector search) | no |
 | `get_stock_item(product_name)` | stock agent | MCP server | no |
 | `list_stock(category)` | stock agent, catalog loading | MCP server | no |
 | `split_text(info, chunk_size, ...)` | add_info | chunking API `/split` | no |
@@ -241,8 +247,9 @@ graph node, after validation and after the user confirms.
 - **Understanding split into small AI steps; exact work in code.** Reading the customer (which
   items, which product, how much) is done by the model, one small job per call, which a small local
   model handles much better than one big prompt. Everything exact (ids exist, unit conversion,
-  stock, prices, the questions to the customer) is code. A tool search for products was tried and
-  was less accurate with the local model.
+  stock, prices, the questions to the customer) is code. Products are found through search
+  (a ChromaDB vector search tool), so the catalog never has to fit in a prompt. A word-based
+  search (`search_stock`) was tried first and was less accurate: it can't find 'coke' or 'beaf'.
 
 - **Migrations as their own step.** A one-off `migrate` container runs before the services that
   use the tables, so the MCP server never starts against a database without them, and a failed

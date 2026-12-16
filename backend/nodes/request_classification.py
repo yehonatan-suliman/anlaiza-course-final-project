@@ -46,8 +46,11 @@ _prompt = ChatPromptTemplate.from_messages([
         "\"When do you open on Friday?\" -> get_info\n"
         "\"How much is delivery?\" -> get_info\n\n"
         "The chat may start with earlier messages. Classify the LAST message, using the earlier ones "
-        "to understand it: a short answer to the assistant's question continues that request "
-        "(the assistant asked 'Which milk do you want?' and the user answers '1%' -> buy)."
+        "to understand it: a short answer to the assistant's question continues the SAME request "
+        "type as the message the assistant asked about:\n"
+        "- 'I want milk' -> assistant: 'Which milk do you want?' -> user: '1%' -> buy\n"
+        "- 'add more meat to the stock' -> assistant: 'Which meat do you want: Chicken breast or "
+        "Ground beef?' -> user: 'beef' -> add_stock"
     )),
     MessagesPlaceholder("history", optional=True),  # earlier request + reply pairs, for context
     ("human", "{text}"),

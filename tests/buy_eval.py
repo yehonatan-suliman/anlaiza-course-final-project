@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from langchain_core.messages import AIMessage as A, HumanMessage as H  # noqa: E402
+from database.vector_db import db  # noqa: E402
 from nodes.buy_request_structure import structure_buy_request  # noqa: E402
 from nodes.buy_request_validation import BuyRequest, OrderItem, validate_buy_request  # noqa: E402
 from utils.mcp_tools import load_catalog  # noqa: E402
@@ -45,6 +46,7 @@ CASES = [
 
 async def main():
     catalog = await load_catalog()
+    await asyncio.to_thread(db.sync_products, catalog)  # like main.py at startup
     ids = {p["name"]: p["id"] for p in catalog.values()}
     passed = 0
     for text, history, current, expected, question in CASES:

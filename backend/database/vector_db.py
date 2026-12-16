@@ -42,6 +42,12 @@ class VectorDB:
             embedding_function=self.embeddings,
             persist_directory=db_path,  # leave this out to keep it in memory only
         )
+        # The store's products, for finding them by meaning (kept in step by sync_products)
+        self.products_vector = Chroma(
+            collection_name="products",
+            embedding_function=self.embeddings,
+            persist_directory=db_path,
+        )
 
     def set_reference(self, texts: Iterable[str], metadatas: Iterable[dict] = []) -> None:
         return self.reference_vector.add_texts(texts, metadatas=metadatas)
@@ -66,6 +72,38 @@ class VectorDB:
 
     def add_question(self, text: str, metadata: dict | None = None) -> None:
         self.questions_vector.add_texts([text], metadatas=[metadata] if metadata else None)
+
+    # ---------- products: semantic search over the catalog (buy / add-stock matching) ----------
+
+    @staticmethod
+    def _product_text(product: dict) -> str:
+        return f"{product['name']} ({product['category']})"
+
+    def sync_products(self, catalog: dict[int, dict]) -> None:
+        """Make the products collection match the catalog: one entry per product, id = product id.
+        Called once at startup (main.py). Only new, renamed or removed products are written."""
+        stored = self.products_vector.get()
+        have = dict(zip(stored["ids"], stored["documents"]))
+        want = {str(p["id"]): self._product_text(p) for p in catalog.values()}
+        if gone := [i for i in have if i not in want]:
+            self.products_vector.delete(ids=gone)
+        changed = {i: t for i, t in want.items() if have.get(i) != t}
+        if changed:
+            self.products_vector.add_texts(
+                list(changed.values()), ids=list(changed),
+                metadatas=[{"product_id": int(i)} for i in changed])
+
+    def search_products(self, query: str, k: int = 5, margin: float = 0.2) -> list[int]:
+        """Ids of the products closest in meaning to the query ('soda' -> Cola, 'meat' -> the meats).
+
+        Only results within `margin` of the closest one are kept (at most k): the right product is
+        always the closest, but how close varies a lot (0.1 for 'milk 1%', 1.2 for 'bananna'), so
+        a fixed distance limit doesn't work. 'eggs' -> only Eggs, not Butter and Onions."""
+        results = self.products_vector.similarity_search_with_score(query, k=k)
+        if not results:
+            return []
+        best = results[0][1]
+        return [doc.metadata["product_id"] for doc, score in results if score <= best + margin]
 
 
 

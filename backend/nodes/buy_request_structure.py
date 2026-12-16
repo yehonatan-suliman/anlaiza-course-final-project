@@ -2,8 +2,11 @@
 
 1. split  (AI, once):     the message -> one short text per item, using the earlier messages
                           ("6 eggs and a 6-pack of water" -> ["6 eggs", "a 6-pack of water"]).
-2. match  (AI, per item): the ids of the products the item could mean. Code decides:
-                          one -> found, several -> ask which, none -> not sold.
+2. match  (AI agent, per item): searches the store's products with ONE tool, search_products
+                          (vector search in ChromaDB, by meaning: 'soda' -> Cola, 'beaf' -> Ground
+                          beef), and returns the ids the item could mean. The whole catalog is
+                          never in a prompt. Code decides: one -> found, several -> ask which,
+                          none -> not sold.
 3. amount (AI, per item): the number and the word it counts, knowing the product
                           ("a 6-pack of water" -> 1 pack, "half a kilo of cheese" -> 0.5 kg).
 Steps 2-3 run for all items at the same time.
@@ -13,8 +16,13 @@ Code then only builds the questions for the customer ("Which milk do you want: .
 (real ids, amounts in containers, stock), as before.
 """
 import asyncio
-from langchain_core.messages import BaseMessage
+import json
+
+from database.vector_db import db
+from langchain.agents import create_agent
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.tools import tool
 from langchain_ollama import ChatOllama
 from my_init import settings
 from nodes.buy_request_validation import BuyRequest, container_size, containers_word
@@ -46,12 +54,13 @@ class ItemList(BaseModel):
 
 
 class ProductMatch(BaseModel):
+    product_words: str = Field(description="Only the product's name words, without amounts or words "
+                                           "like 'more', 'some': '2 cartons of milk' -> 'milk', "
+                                           "'more meat' -> 'meat', 'a pizza' -> 'pizza'.")
     product_ids: list[int] = Field(default_factory=list, description=(
-        "The ids of the catalog products the item could mean: ONE id when it is clear, several ids "
-        "when it could be more than one product, [] when the store doesn't sell it."
+        "The ids of the found products the item could mean: ONE id when it is clear, several ids "
+        "when it could be more than one product, [] when none of them fits."
     ))
-    product_words: str = Field(description="Only the product words of the item, without the amount: "
-                                           "'2 cartons of milk' -> 'milk', 'a pizza' -> 'pizza'.")
 
 
 class Amount(BaseModel):
@@ -71,6 +80,7 @@ _SPLIT_SYSTEM = (
     "Examples:\n"
     "'6 eggs and a 6-pack of water' -> ['6 eggs', 'a 6-pack of water']\n"
     "'I want 2 milk 3%, half a kilo of yellow cheese and pizza' -> ['2 milk 3%', 'half a kilo of yellow cheese', 'pizza']\n"
+    "'add water' -> ['water'] (the customer adds it to their order)\n"
     "'hello' -> []\n\n"
     "The chat may start with earlier messages. List what the LAST message asks for; use the "
     "earlier messages only to understand it:\n"
@@ -85,26 +95,40 @@ _SPLIT_SYSTEM = (
     "change 'remove the water' -> ['2 tubs of Hummus']."
 )
 _SPLIT_STOCK_SYSTEM = (
-    _SPLIT_SYSTEM.replace("a customer sends to a supermarket and list the products they want to buy",
-                          "a supermarket staff member sends and list the products the store RECEIVED")
-    .replace("the customer's own words", "the staff member's own words")
+    "You read messages a supermarket staff member sends to ADD products to the stock (a delivery "
+    "arrived, or 'add ... to the stock') and list those products.\n"
+    "Return one short text per product, with its amount, in the staff member's own words. "
+    "Don't match products, don't convert amounts, don't add products.\n"
+    "Examples:\n"
+    "'we received 20 cartons of milk 3% and 30 kg bananas' -> ['20 cartons of milk 3%', '30 kg bananas']\n"
+    "'add to the stock more meat' -> ['meat']\n"
+    "'add 5 packs of butter' -> ['5 packs of butter']\n"
+    "'hello' -> []\n\n"
+    "The chat may start with earlier messages. List what the LAST message asks for; use the "
+    "earlier messages only to understand it:\n"
+    "- an answer to the store's question: the store asked 'Which meat do you want: Chicken breast "
+    "or Ground beef?' and the answer is 'beef' -> ['Ground beef']; the store asked 'How much?' and "
+    "the answer is '10 kg' -> the product asked about, e.g. ['10 kg Ground beef']\n"
+    "- a reference: 'the same as last time', 'more of that' -> the items meant, with their full name"
 )
 _HISTORY = MessagesPlaceholder("history", optional=True)  # earlier Discord messages (Human/AI)
 _split_prompt = ChatPromptTemplate.from_messages([("system", _SPLIT_SYSTEM), _HISTORY, ("human", "{text}")])
 _split_stock_prompt = ChatPromptTemplate.from_messages([("system", _SPLIT_STOCK_SYSTEM), _HISTORY, ("human", "{text}")])
 
-_MATCH_PROMPT = ChatPromptTemplate.from_messages([
-    ("system", (
-        "Match one item from a supermarket order to the store's catalog: return the ids of the "
-        "products it could mean. Ignore the amount at the start ('2 ...', 'half a kilo of ...').\n"
-        "- clear -> one id: 'water' -> Mineral water 6-pack, 'coke' -> Cola 1.5L, 'eggs' -> Eggs L (12), "
-        "'2 milk 3%' -> only Milk 3%, 'Milk 1%' -> only Milk 1%\n"
-        "- could be several -> all their ids: 'milk' -> Milk 3%, Milk 1%, Oat milk; 'bread' -> every bread\n"
-        "- not in the catalog -> []: 'pizza'\n\n"
-        "Catalog (id: name, container):\n{catalog}"
-    )),
-    ("human", "Item: {item}"),
-])
+_MATCH_SYSTEM = (
+    "Match one item from a supermarket order to the store's products and return their ids. "
+    "Ignore the amount at the start ('2 ...', 'half a kilo of ...').\n"
+    "Find the products with the search_products tool, never guess an id. Search with the product "
+    "word ('milk', 'water', 'cheese'); the search understands spelling mistakes and other names. "
+    "If the results don't fit, search again with another word ('coke' -> 'cola').\n"
+    "Then answer with the ids from the results:\n"
+    "- clear -> one id: 'water' -> Mineral water 6-pack, 'coke' -> Cola 1.5L, 'eggs' -> Eggs L (12), "
+    "'2 milk 3%' -> only Milk 3%, 'beaf' -> Ground beef\n"
+    "- could be several -> all their ids: 'milk' -> Milk 3%, Milk 1%, Oat milk; 'bread' -> every bread; "
+    "a general word -> every product of that kind: 'meat' -> Chicken breast, Ground beef\n"
+    "- none of the results is meant -> []: 'pizza'\n"
+    "The search also returns products that don't fit: leave those out."
+)
 
 _AMOUNT_PROMPT = ChatPromptTemplate.from_messages([
     ("system", (
@@ -134,12 +158,10 @@ _llm = ChatOllama(
 # One retry each: a small local model occasionally returns output that doesn't match the schema
 _split = (_split_prompt | _llm.with_structured_output(ItemList)).with_retry(stop_after_attempt=2)
 _split_stock = (_split_stock_prompt | _llm.with_structured_output(ItemList)).with_retry(stop_after_attempt=2)
-_match = (_MATCH_PROMPT | _llm.with_structured_output(ProductMatch)).with_retry(stop_after_attempt=2)
+# Fills ProductMatch from the agent's searches when its own answer doesn't fit the format
+# (the local model often answers in loose text after tool calls)
+_format_match = _llm.with_structured_output(ProductMatch).with_retry(stop_after_attempt=2)
 _amount = (_AMOUNT_PROMPT | _llm.with_structured_output(Amount)).with_retry(stop_after_attempt=2)
-
-
-def _catalog_text(catalog: dict[int, dict]) -> str:
-    return "\n".join(f"{p['id']}: {p['name']}, {p['container']} of {container_size(p)}" for p in catalog.values())
 
 
 def _product_text(product: dict) -> str:
@@ -151,15 +173,59 @@ def _product_text(product: dict) -> str:
 
 # ---------- steps 2-3 for one item, and the questions (code) ----------
 
-async def _understand_item(item: str, catalog: dict[int, dict], catalog_text: str) -> ExtractedItem | str:
+def _search_tool(catalog: dict[int, dict], seen: set[int]):
+    """The agent's tool: vector search over the products (ChromaDB). Every id it shows is put in
+    `seen`, so the agent's answer can be checked: only products it actually found count."""
+    @tool
+    async def search_products(query: str) -> str:
+        """Search the store's products by meaning. Spelling mistakes and other names are fine
+        ('beaf', 'soda'). Returns the closest products (up to 5) as 'id: name, container'."""
+        ids = [i for i in await asyncio.to_thread(db.search_products, query, 5) if i in catalog]
+        seen.update(ids)
+        return "\n".join(f"{i}: {_product_text(catalog[i])}" for i in ids) or "nothing found"
+    return search_products
+
+
+async def _match_item(item: str, catalog: dict[int, dict]) -> tuple[list[int], str]:
+    """Step 2: an agent searches with search_products and returns (ids, product words)."""
+    seen: set[int] = set()
+    agent = create_agent(model=_llm, tools=[_search_tool(catalog, seen)],
+                         system_prompt=_MATCH_SYSTEM, response_format=ProductMatch)
+    result = await agent.ainvoke({"messages": [HumanMessage(f"Item: {item}")]})
+
+    match = result.get("structured_response")
+    if match is None:
+        answer = str(result["messages"][-1].content).strip()
+        try:  # the agent often answers with just the ids as text, e.g. '[2]' or '[1, 2, 3]'
+            ids = json.loads(answer)
+            if isinstance(ids, list) and all(isinstance(i, int) for i in ids):
+                match = ProductMatch(product_ids=ids, product_words=item)
+        except ValueError:
+            pass
+    if match is None:
+        found = "\n".join(m.content for m in result["messages"] if isinstance(m, ToolMessage)) or "nothing"
+        match = await _format_match.ainvoke([
+            SystemMessage(_MATCH_SYSTEM + "\n\nThe searches already found these products (use ONLY "
+                          "these ids):\n" + found + "\n\nThe searcher's answer: " + answer),
+            HumanMessage(f"Item: {item}"),
+        ])
+    what = match.product_words.strip() or item
+    # exact check: a found product's full name is written in the item ('2 hummus', '2 Milk 1%') -> that one
+    item_words = set(item.lower().split())
+    exact = [i for i in seen if set(catalog[i]["name"].lower().split()) <= item_words]  # any word order
+    if len(exact) == 1:
+        return exact, what
+    return [i for i in match.product_ids if i in seen], what  # only ids the search really showed
+
+
+async def _understand_item(item: str, catalog: dict[int, dict]) -> ExtractedItem | str:
     """One item -> an ExtractedItem, or a message for the customer (several fit / not sold)."""
     try:
-        match: ProductMatch = await _match.ainvoke({"item": item, "catalog": catalog_text})
+        ids, what = await _match_item(item, catalog)
     except Exception:
         return f"I couldn't understand '{item}'."
 
-    options = [catalog[i] for i in dict.fromkeys(match.product_ids) if i in catalog]  # real ids only
-    what = match.product_words.strip() or item
+    options = [catalog[i] for i in dict.fromkeys(ids)]
     if not options:
         return f"We don't sell {what}."
     if len(options) > 1:  # exact check: one option's full name written in the item ('2 Milk 1%') -> that one
@@ -180,8 +246,7 @@ async def _understand_item(item: str, catalog: dict[int, dict], catalog_text: st
 
 async def _structure(split, text: str, catalog: dict[int, dict], history: list[BaseMessage] | None) -> Extraction:
     listed: ItemList = await split.ainvoke({"text": text, "history": history or []})  # step 1
-    catalog_text = _catalog_text(catalog)
-    results = await asyncio.gather(*(_understand_item(i, catalog, catalog_text) for i in listed.items if i.strip()))
+    results = await asyncio.gather(*(_understand_item(i, catalog) for i in listed.items if i.strip()))
     items = [r for r in results if isinstance(r, ExtractedItem)]
     questions = [r for r in results if isinstance(r, str)]
     return Extraction(items=items, unclear=" ".join(questions) or None)
