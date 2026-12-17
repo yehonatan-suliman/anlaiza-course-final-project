@@ -17,6 +17,8 @@ Code then only builds the questions for the customer ("Which milk do you want: .
 """
 import asyncio
 import json
+import re
+from difflib import SequenceMatcher
 
 from database.vector_db import db
 from langchain.agents import create_agent
@@ -103,12 +105,15 @@ _SPLIT_STOCK_SYSTEM = (
     "'we received 20 cartons of milk 3% and 30 kg bananas' -> ['20 cartons of milk 3%', '30 kg bananas']\n"
     "'add to the stock more meat' -> ['meat']\n"
     "'add 5 packs of butter' -> ['5 packs of butter']\n"
-    "'hello' -> []\n\n"
+    "'add 20 bottles to the cola' -> ['20 bottles of cola']\n"
+    "'hello' -> []; 'add 20' with no product in it or in the earlier messages -> []\n\n"
     "The chat may start with earlier messages. List what the LAST message asks for; use the "
     "earlier messages only to understand it:\n"
     "- an answer to the store's question: the store asked 'Which meat do you want: Chicken breast "
     "or Ground beef?' and the answer is 'beef' -> ['Ground beef']; the store asked 'How much?' and "
     "the answer is '10 kg' -> the product asked about, e.g. ['10 kg Ground beef']\n"
+    "- only an amount, about the product of the earlier messages: the staff asked 'how much butter "
+    "left?', the store answered 'Butter is out of stock.', then 'add 20' -> ['20 Butter']\n"
     "- a reference: 'the same as last time', 'more of that' -> the items meant, with their full name"
 )
 _HISTORY = MessagesPlaceholder("history", optional=True)  # earlier Discord messages (Human/AI)
@@ -181,9 +186,26 @@ def _search_tool(catalog: dict[int, dict], seen: set[int]):
         """Search the store's products by meaning. Spelling mistakes and other names are fine
         ('beaf', 'soda'). Returns the closest products (up to 5) as 'id: name, container'."""
         ids = [i for i in await asyncio.to_thread(db.search_products, query, 5) if i in catalog]
+        # + every product whose name has the searched word ('water' -> Salt water AND Mineral water
+        # 6-pack): the vector search's cutoff can drop a product that really has the word
+        words = {w for w in re.findall(r"[a-z]+", query.lower()) if len(w) >= 3}
+        ids += [i for i, p in catalog.items() if i not in ids and words & set(re.findall(r"[a-z]+", p["name"].lower()))]
+        ids = ids[:8]
         seen.update(ids)
         return "\n".join(f"{i}: {_product_text(catalog[i])}" for i in ids) or "nothing found"
     return search_products
+
+
+def _spelled_alike(name: str, item_words: set[str]) -> bool:
+    """A word of the product name (3+ letters) is the same as, or a small spelling change of, an item
+    word: 'beef'~'beaf', 'ketchop'~'ketchup', 'chicken'~'chiken'. 'bread'/'breast' are not alike."""
+    words = [w for w in re.findall(r"[a-z]+", name.lower()) if len(w) >= 3]
+    return any(SequenceMatcher(None, w, iw).ratio() >= 0.75 for w in words for iw in item_words if len(iw) >= 3)
+
+
+def _without_amount(item: str) -> str:
+    """'20 katchop' -> 'katchop' (for the reply 'We don't sell katchop.')."""
+    return re.sub(r"^\s*\d+(?:\.\d+)?\s*", "", item) or item
 
 
 async def _match_item(item: str, catalog: dict[int, dict]) -> tuple[list[int], str]:
@@ -197,10 +219,9 @@ async def _match_item(item: str, catalog: dict[int, dict]) -> tuple[list[int], s
     if match is None:
         answer = str(result["messages"][-1].content).strip()
         try:  # the agent often answers with just the ids as text, e.g. '[2]' or '[1, 2, 3]'
-            ids = json.loads(answer)
-            if isinstance(ids, list) and all(isinstance(i, int) for i in ids):
-                match = ProductMatch(product_ids=ids, product_words=item)
-        except ValueError:
+            ids = [int(i) for i in json.loads(answer)]  # '[2]' or '["2"]'
+            match = ProductMatch(product_ids=ids, product_words=_without_amount(item))
+        except (ValueError, TypeError):
             pass
     if match is None:
         found = "\n".join(m.content for m in result["messages"] if isinstance(m, ToolMessage)) or "nothing"
@@ -215,6 +236,11 @@ async def _match_item(item: str, catalog: dict[int, dict]) -> tuple[list[int], s
     exact = [i for i in seen if set(catalog[i]["name"].lower().split()) <= item_words]  # any word order
     if len(exact) == 1:
         return exact, what
+    # spelling check: ONE found product has a name word spelled almost like an item word -> that one
+    # ('beaf' ~ Ground beef, 'katchop' / 'ketchup' ~ Ketchop); the vector search alone ranks these badly
+    close = [i for i in seen if _spelled_alike(catalog[i]["name"], item_words)]
+    if len(close) == 1:
+        return close, what
     return [i for i in match.product_ids if i in seen], what  # only ids the search really showed
 
 

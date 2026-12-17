@@ -6,7 +6,7 @@ from sqlalchemy import select
 ADMIN_ROLE = "admin"
 
 # Request types only admins may perform
-ADMIN_ONLY = {"add_stock", "add_info"}
+ADMIN_ONLY = {"add_stock", "add_product", "add_info"}
 
 
 def is_admin(user_id: str | int) -> bool:

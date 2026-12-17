@@ -1,5 +1,5 @@
 """SQL connection: PostgreSQL when SQL_HOST is set in .env, otherwise a local SQLite file."""
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from my_init import ROOT_DIR, settings
@@ -12,6 +12,14 @@ engine = create_engine(
     connect_args={"check_same_thread": False} if is_sqlite else {},
     pool_pre_ping=not is_sqlite,
 )
+
+if is_sqlite:
+    @event.listens_for(engine, "connect")
+    def _foreign_keys_on(dbapi_connection, _record) -> None:
+        """SQLite ignores foreign keys (and ON DELETE CASCADE) unless this is set on every connection:
+        without it, deleting a product left its inventory row behind."""
+        dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 

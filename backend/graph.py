@@ -14,8 +14,16 @@
                                                         other   -> answer_other (drops the order) -> classify
 
 add_stock (admins) -> validate_stock -> stock_confirm (Confirm/Cancel buttons) -> add_stock_done | cancel_order -> END
-  The same as buy, but the opposite at the end: no price/payment, and the items are ADDED to
-  the stock (nodes/confirm_add_stock.py).
+  add_stock is the same as buy, but the opposite at the end: no price/payment, and the items are
+  ADDED to the stock (nodes/confirm_add_stock.py).
+
+add_product (admins, AI reads + guesses category/packaging) -> validate_product (code checks)
+  -> product_confirm (the product card, like a cart; pauses)
+        typed text -> change_product (AI: card + change) -> validate_product -> product_confirm
+        Confirm (only when price + stock are given and nothing is wrong) -> add_product_done
+            (code inserts it, adds it to the vector search) -> END
+        Cancel -> cancel_product -> END
+  (nodes/add_product.py)
 
 buy / change_order: the LLM structures the customer's text (nodes/buy_request_structure.py).
 validate_order: code checks it against the catalog and converts amounts (nodes/buy_request_validation.py).
@@ -48,6 +56,14 @@ from nodes.add_info_structure import (
     simplify_info,
     split_info,
     to_records,
+)
+from nodes.add_product import (
+    NewProduct,
+    product_confirm_node,
+    product_summary,
+    save_new_product,
+    structure_new_product,
+    validate_new_product,
 )
 from nodes.answer_classification import AnswerIntent, classify_answer
 from nodes.buy_request_structure import (
@@ -97,6 +113,11 @@ class GraphState(TypedDict, total=False):
     info_texts: list[str] | None   # add_info: full texts (heading + piece), waiting for add_info_save
     info_metadatas: list[dict] | None  # add_info: their metadata (nodes/add_info_structure.py to_records)
     history: list[BaseMessage]  # the last Discord messages before this one (HumanMessage / AIMessage), for buy / add_stock
+    product_extraction: dict | None  # add_product: NewProduct.model_dump(), the AI's output, not checked yet
+    new_product: dict | None   # add_product: the checked product waiting for Confirm
+    product_note: str | None   # add_product: e.g. a very similar product already exists
+    product_problems: list[str] | None  # add_product: what is missing / wrong on the card (no Confirm until fixed)
+    product_texts: list[str]   # add_product: what the admin wrote in this flow (written vs guessed)
     previous_orders: list[dict]  # the orders replaced by each change, oldest first (for undo)
     answer: str         # the customer's answer to the confirmation question
     answer_intent: AnswerIntent  # what that answer means: confirm / cancel / change / other
@@ -119,7 +140,8 @@ def _order_lines(order: BuyRequest) -> str:
     lines = []
     for item in order.items:
         amount = f"{item.quantity:g} kg" if item.price_unit == "kg" else f"{item.quantity:g} x"
-        lines.append(f"- {amount} {item.product_name}: {item.unit_price:.2f} NIS / {item.price_unit}"
+        size = f" ({item.price_unit} of {item.container_size})" if item.container_size else ""
+        lines.append(f"- {amount} {item.product_name}{size}: {item.unit_price:.2f} NIS / {item.price_unit}"
                      f" = {item.line_total:.2f} NIS")
     lines.append(f"Total: {order.total:.2f} NIS")
     return "\n".join(lines)
@@ -363,6 +385,68 @@ async def stock_question_node(state: GraphState) -> GraphState:
     return {"reply": reply, **_log("stock_question", "user=%s reply=%r", state["user_id"], _short(reply))}
 
 
+def _extracted(new: NewProduct) -> dict:
+    return new.model_dump(exclude={"admin_text"})
+
+
+async def add_product_node(state: GraphState) -> GraphState:
+    """add_product step 1 (AI): read the new product's details, guessing category and packaging
+    (nodes/add_product.py). Not checked yet."""
+    new = await structure_new_product(state["text"], state.get("history"))
+    return {
+        "product_extraction": new.model_dump(), "new_product": None, "product_texts": [state["text"]],
+        **_log("add_product", "user=%s extracted=%s", state["user_id"], _extracted(new)),
+    }
+
+
+async def change_product_node(state: GraphState) -> GraphState:
+    """A typed change to the product card ('price 4.90', 'category snacks'): the AI gets the card +
+    the change and returns the whole card; validate_product checks it again."""
+    new = await structure_new_product(state["answer"], state.get("history"), current=state["new_product"],
+                                      admin_texts=state.get("product_texts"))
+    return {
+        "product_extraction": new.model_dump(), "product_texts": [*state.get("product_texts", []), state["answer"]],
+        **_log("change_product", "user=%s change=%r extracted=%s", state["user_id"], _short(state["answer"]),
+               _extracted(new)),
+    }
+
+
+async def validate_product_node(state: GraphState) -> Command:
+    """add_product step 2 (code): the card and all its problems -> product_confirm (the card).
+    Only a message without any product name ends the run with a question."""
+    new = NewProduct.model_validate(state["product_extraction"])
+    card, problems, note = await asyncio.to_thread(validate_new_product, new)
+    done = {
+        "product_extraction": None,
+        **_log("validate_product", "user=%s card=%s problems=%s", state["user_id"],
+               card and {k: v for k, v in card.items() if k != "guessed"}, [_short(p, 40) for p in problems]),
+    }
+    if card is None:
+        if state.get("new_product"):  # a change without a name: keep the card, ask again
+            return Command(goto="product_confirm", update=done)
+        return Command(goto=END, update={**done, "reply": problems[0]})
+    return Command(goto="product_confirm", update={
+        **done, "new_product": card, "product_problems": problems, "product_note": note or None})
+
+
+async def add_product_done_node(state: GraphState) -> GraphState:
+    draft = state["new_product"]
+    try:
+        await save_new_product(draft)
+    except ValueError as e:  # the same name was added meanwhile
+        return {"reply": str(e), "new_product": None,
+                **_log("add_product_done", "user=%s failed: %s", state["user_id"], e)}
+    return {
+        "reply": f"Added the new product:\n{product_summary(draft)}", "new_product": None,
+        **_log("add_product_done", "user=%s added %r", state["user_id"], draft["name"]),
+    }
+
+
+def cancel_product_node(state: GraphState) -> GraphState:
+    return {"reply": "Cancelled: the product was not added.", "new_product": None,
+            **_log("cancel_product", "user=%s", state["user_id"])}
+
+
 def deny_node(state: GraphState) -> GraphState:
     return {
         "reply": "Sorry, only staff admins can do that.",
@@ -373,7 +457,7 @@ def deny_node(state: GraphState) -> GraphState:
 
 # ---------- graph ----------
 
-HANDLERS = ("buy", "add_stock", "add_info", "get_info", "stock_question", "deny")
+HANDLERS = ("buy", "add_stock", "add_product", "add_info", "get_info", "stock_question", "deny")
 # Handlers that end the run directly (buy goes on to validate_order)
 SIMPLE_HANDLERS = ("get_info", "stock_question", "deny")
 
@@ -397,6 +481,13 @@ def build_graph() -> StateGraph:
     graph.add_node("validate_stock", validate_stock_node, destinations=("stock_confirm", END))
     graph.add_node("stock_confirm", stock_confirm_node, destinations=("add_stock_done", "cancel_order", "stock_confirm"))
     graph.add_node("add_stock_done", add_stock_done_node)
+    graph.add_node("add_product", add_product_node)
+    graph.add_node("validate_product", validate_product_node, destinations=("product_confirm", END))
+    graph.add_node("product_confirm", product_confirm_node,
+                   destinations=("add_product_done", "cancel_product", "change_product", "product_confirm"))
+    graph.add_node("change_product", change_product_node)
+    graph.add_node("add_product_done", add_product_done_node)
+    graph.add_node("cancel_product", cancel_product_node)
     graph.add_node("add_info", add_info_node, destinations=("add_info_simplify", END))
     graph.add_node("add_info_simplify", add_info_simplify_node, destinations=("add_info_heading", END))
     graph.add_node("add_info_heading", add_info_heading_node)
@@ -424,6 +515,10 @@ def build_graph() -> StateGraph:
     graph.add_edge("confirm_buy", END)
     graph.add_edge("add_stock", "validate_stock")
     graph.add_edge("add_stock_done", END)
+    graph.add_edge("add_product", "validate_product")
+    graph.add_edge("change_product", "validate_product")
+    graph.add_edge("add_product_done", END)
+    graph.add_edge("cancel_product", END)
 
     return graph
 

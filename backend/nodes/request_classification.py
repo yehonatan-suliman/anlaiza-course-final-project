@@ -7,7 +7,7 @@ from langchain_ollama import ChatOllama
 from my_init import settings
 from pydantic import BaseModel, Field
 
-RequestType = Literal["buy", "add_stock", "add_info", "get_info", "stock_question"]
+RequestType = Literal["buy", "add_stock", "add_product", "add_info", "get_info", "stock_question"]
 
 
 class RequestClassification(BaseModel):
@@ -15,6 +15,8 @@ class RequestClassification(BaseModel):
         description=(
             "buy: the user wants to buy / order products. "
             "add_stock: the user wants to add stock (quantity) of a product to inventory. "
+            "add_product: the user wants to add a NEW product to the store's catalog (a product "
+            "the store doesn't sell yet), usually with its price and size. "
             "add_info: the user wants to add or update store information or a product's details, "
             "or TELLS a fact as a statement (not a question) about the store or about you, "
             "the assistant (e.g. your name). "
@@ -36,6 +38,8 @@ _prompt = ChatPromptTemplate.from_messages([
         "Examples:\n"
         "\"I want 2 milk and a bread\" -> buy\n"
         "\"We received 30 kg of bananas\" -> add_stock\n"
+        "\"Add a new product: almond milk, 14.90 per 1 liter carton\" -> add_product\n"
+        "\"We now sell mango, 12.90 per kilo\" -> add_product\n"
         "\"Add that we are closed on Saturday\" -> add_info\n"
         "\"your name is Dana\" -> add_info\n"
         "\"The store manager is Avi\" -> add_info\n"
@@ -50,7 +54,9 @@ _prompt = ChatPromptTemplate.from_messages([
         "type as the message the assistant asked about:\n"
         "- 'I want milk' -> assistant: 'Which milk do you want?' -> user: '1%' -> buy\n"
         "- 'add more meat to the stock' -> assistant: 'Which meat do you want: Chicken breast or "
-        "Ground beef?' -> user: 'beef' -> add_stock"
+        "Ground beef?' -> user: 'beef' -> add_stock\n"
+        "- 'add a new product: cookies' -> assistant: 'please tell me the price…' -> user: '9.90, "
+        "a 200 g pack' -> add_product"
     )),
     MessagesPlaceholder("history", optional=True),  # earlier request + reply pairs, for context
     ("human", "{text}"),

@@ -36,7 +36,7 @@ flowchart TB
         chunk["chunking-api<br/>FastAPI + Docling<br/>/chunk  /split"]
         pg[("PostgreSQL<br/>products, inventory, staff,<br/>graph checkpoints")]
         redis[("Redis<br/>active conversation<br/>per customer")]
-        chroma[("ChromaDB<br/>store documents<br/>+ admin info")]
+        chroma[("ChromaDB<br/>store documents + admin info,<br/>products (vector search)")]
     end
 
     ollama["Ollama (host)<br/>qwen3:4b-instruct<br/>nomic-embed-text"]
@@ -46,10 +46,10 @@ flowchart TB
     api -- "starts at startup" --> bot
     flow -- "search_stock / list_stock" --> mcp
     mcp --> pg
-    flow -- "buy / add stock (code, one transaction)" --> pg
+    flow -- "buy / add stock / add product<br/>(code, one transaction)" --> pg
     flow -- "pause / resume orders" --> pg
     flow --> redis
-    flow -- "RAG search, add info" --> chroma
+    flow -- "RAG search, add info,<br/>search_products tool" --> chroma
     flow -- "split_text tool, PDF at startup" --> chunk
     flow -- "LLM calls" --> ollama
     chroma -- "embeddings" --> ollama
@@ -71,11 +71,18 @@ flowchart LR
     auth -->|buy| buy["buy<br/>AI: split → match → amount"] --> val["validate_order<br/>(code)"] --> price["calculate_price<br/>(code)"] --> confirm["confirm_order<br/>⏸ wait for customer"]
     confirm --> ans{"classify_answer<br/>(LLM)"}
     ans -->|change| change["change_order"] --> val
+    ans -->|undo| undo["undo_change<br/>(code: order before<br/>the last change)"] --> confirm
     ans -->|confirm| pay["payment<br/>⏸ Pay / Cancel buttons"] --> done["confirm_buy<br/>inventory − items"] --> e4([reply])
     ans -->|cancel| cancel["cancel_order"] --> e5([reply])
     ans -->|other| other["answer_other"] --> classify
 
     auth -->|add_stock, admin| addstock["add_stock<br/>AI: split → match → amount"] --> vs["validate_stock<br/>(code)"] --> sc["stock_confirm<br/>⏸ Confirm / Cancel"] --> asd["add_stock_done<br/>inventory + items"] --> e6([reply])
+
+    auth -->|add_product, admin| addprod["add_product<br/>AI: details + packaging"] --> vp["validate_product<br/>(code: checks, duplicates)"]
+    vp -->|missing details| e8([question to admin])
+    vp --> pc["product_confirm<br/>⏸ Confirm / Cancel"]
+    pc -->|confirm| apd["add_product_done<br/>products + inventory rows,<br/>vector search entry"] --> e9([reply])
+    pc -->|cancel| cp["cancel_product"] --> e10([reply])
 
     auth -->|add_info, admin| split["add_info<br/>split_text tool"] --> simp["add_info_simplify<br/>(LLM)"] --> head["add_info_heading<br/>get_headings tool"] --> save["add_info_save<br/>(code)"] --> e7([reply])
 ```
@@ -93,9 +100,9 @@ checkpointer and starts the bot. The bot calls the flow directly in the same pro
 ### The flow (`backend/graph.py`, LangGraph)
 Every message goes through one graph:
 
-1. **classify**: the LLM picks the request type (`buy`, `add_stock`, `add_info`, `get_info`,
+1. **classify**: the LLM picks the request type (`buy`, `add_stock`, `add_product`, `add_info`, `get_info`,
    `stock_question`) as a Pydantic object.
-2. **router_auth**: admin-only types (`add_stock`, `add_info`) are checked against the `staff`
+2. **router_auth**: admin-only types (`add_stock`, `add_product`, `add_info`) are checked against the `staff`
    table *in code*; non-admins go to `deny`.
 3. The handler for the type runs (below).
 
@@ -153,6 +160,21 @@ Example (one order):
   back to validation.
 - **payment**: a second pause with Pay / Cancel buttons. **confirm_buy** then removes the items from the
   `inventory` table in one transaction (`WHERE quantity >= q`), so two customers can't buy the last item.
+
+### Add product (admins, `nodes/add_product.py`)
+A new product for the catalog, e.g. "add a new product: almond milk, 14.90 per 1 liter carton, we have 20".
+1. **add_product**: two small AI calls at the same time read the *details* (name, price, category,
+   starting stock) and the *packaging* (container, size, unit; "per kilo" → sold by weight). With the
+   Discord history, a follow-up answer ("9.90, a 200 g pack") completes a product started before.
+2. **validate_product** (code) checks: missing details → the admin is asked for them; price and size must be > 0; the same
+   name, also with the size ("Cola" + 1.5 liter = Cola 1.5L), is refused with a hint to use add stock;
+   a very similar product (vector distance < 0.25) is noted in the confirmation. The whole catalog
+   is never loaded: ChromaDB finds the 5 closest products, their real rows are read from the
+   database by id, and one exact database query (name, lower-case, without spaces) is the safety
+   net in case ChromaDB is out of date. The prompts' category / container lists are DISTINCT queries.
+3. **product_confirm**: Confirm / Cancel buttons with a summary.
+4. **add_product_done**: the product and its inventory row are inserted in one transaction, then the
+   product is added to the vector search right away (never a duplicate entry: id = product id).
 
 ### Add stock (admins, `confirm_add_stock.py`)
 The same extraction and validation as buying (without the stock check), then a Confirm button, then

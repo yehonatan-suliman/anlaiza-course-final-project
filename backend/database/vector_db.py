@@ -67,9 +67,19 @@ class VectorDB:
             self.products_vector.delete(ids=gone)
         changed = {i: t for i, t in want.items() if have.get(i) != t}
         if changed:
+            # Never a duplicate: id = product id, and an old entry is removed before its new text is
+            # added (so it doesn't depend on add_texts overwriting existing ids)
+            if old := [i for i in changed if i in have]:
+                self.products_vector.delete(ids=old)
             self.products_vector.add_texts(
                 list(changed.values()), ids=list(changed),
                 metadatas=[{"product_id": int(i)} for i in changed])
+
+    def closest_products(self, query: str, k: int = 5) -> list[tuple[int, float]]:
+        """The k products closest in meaning to the query: (product id, distance), closest first
+        (lower distance = more similar)."""
+        results = self.products_vector.similarity_search_with_score(query, k=k)
+        return [(doc.metadata["product_id"], score) for doc, score in results]
 
     def search_products(self, query: str, k: int = 5, margin: float = 0.2) -> list[int]:
         """Ids of the products closest in meaning to the query ('soda' -> Cola, 'meat' -> the meats).

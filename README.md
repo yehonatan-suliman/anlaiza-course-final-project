@@ -107,6 +107,7 @@ can do that."
 | `I want 2 milk 3% and 1 kg bananas` | priced order → `continue` → **Pay** button |
 | `add 2 hummus` (while an order waits) | the order is updated and shown again |
 | `We received 20 cartons of milk 3%` (admin) | **Confirm** button → stock is increased |
+| `Add a new product: almond milk, 14.90 per 1 liter carton, we have 20` (admin) | **Confirm** button → the product is added to the store |
 | `add info: the store manager's name is Dan` (admin) | saved to the knowledge base with a heading |
 
 ## Troubleshooting
