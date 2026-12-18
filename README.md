@@ -126,8 +126,10 @@ can do that."
 ## Project layout
 
 ```
-backend/            FastAPI app, Discord bot, LangGraph flow (graph.py), Dockerfile
-  nodes/            the graph's steps: classification, orders, stock, add info, RAG answers
+backend/            FastAPI app, Discord bot, Dockerfile
+  graph/            the LangGraph flow: build.py (wiring), state.py, run.py (one message)
+  nodes/            the graph's steps, one folder per flow: classify, buy, add_stock,
+                    add_product, add_info, questions; shared (cancel, buttons, packaging, logs)
   database/         SQL models, Chroma vector DB, Redis, LangGraph checkpointer
   utils/            MCP client helpers, PDF upload to the chunking API
 chunking_api/       FastAPI service: PDF -> chunks (Docling), text -> pieces, Dockerfile

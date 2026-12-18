@@ -5,9 +5,8 @@ a question about a product is stock_question, and wanting to order one is buy.""
 from typing import Literal
 
 from langchain_core.messages import BaseMessage
-from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_ollama import ChatOllama
-from my_init import settings
+from langchain_core.prompts import ChatPromptTemplate
+from nodes.llm import HISTORY, structured
 from pydantic import BaseModel, Field
 
 RequestType = Literal["buy", "add_stock", "add_product", "add_info", "get_info", "stock_question"]
@@ -72,21 +71,13 @@ _prompt = ChatPromptTemplate.from_messages([
         "- 'add a new product: cookies' -> assistant: 'please tell me the price…' -> user: '9.90, "
         "a 200 g pack' -> add_product"
     )),
-    MessagesPlaceholder("history", optional=True),  # earlier request + reply pairs, for context
+    HISTORY,  # earlier request + reply pairs, for context
     ("human", "{text}"),
 ])
 
-_llm = ChatOllama(
-    model=settings.llm_model,
-    base_url=settings.ollama_base_url,
-    temperature=0,
-)
-
-_classifier = _prompt | _llm.with_structured_output(RequestClassification)
+_classifier = structured(RequestClassification, _prompt)
 
 
-def classify_request(text: str, history: list[BaseMessage] | None = None) -> RequestClassification:
-    """Return the request type of `text` as a validated Pydantic object.
-    history: earlier chat messages (HumanMessage / AIMessage), only to understand `text`."""
-    response = _classifier.invoke({"text": text, "history": history or []})
-    return response
+def classify_request(text: str, history: list[BaseMessage] | None = None) -> RequestType:
+    """The request type of `text`. history: earlier chat messages, only to understand `text`."""
+    return _classifier.invoke({"text": text, "history": history or []}).request_type

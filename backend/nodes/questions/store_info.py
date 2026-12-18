@@ -1,8 +1,9 @@
-"""Answers get_info requests from the store documents in the vector DB (RAG)."""
+"""get_info: questions about the store itself, answered from the store documents in the vector DB (RAG)."""
 from database.vector_db import db
+from graph.state import GraphState
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_ollama import ChatOllama
-from my_init import settings
+from nodes.llm import llm
+from nodes.shared.logs import log_step, short
 
 NO_INFO_REPLY = "Sorry, I don't have that information."
 
@@ -17,12 +18,6 @@ SYSTEM_PROMPT = (
     "Store information:\n{context}"
 )
 
-_llm = ChatOllama(
-    model=settings.llm_model,
-    base_url=settings.ollama_base_url,
-    temperature=0,
-)
-
 
 def retrieve_context(question: str) -> list[str]:
     """Reference chunks relevant enough to the question (closest first)."""
@@ -30,15 +25,19 @@ def retrieve_context(question: str) -> list[str]:
     return [text for text, _, distance in results if distance <= MAX_DISTANCE]
 
 
-def respone_get_info(question: str) -> str:
-    """Answer a customer's question from the vector DB, or say we don't know."""
+def answer_store_question(question: str) -> str:
+    """Answer a question about the store from the vector DB, or say we don't know."""
     chunks = retrieve_context(question)
     if not chunks:
         return NO_INFO_REPLY
-
     context = "\n\n---\n\n".join(chunks)
-    response = _llm.invoke([
+    response = llm.invoke([
         SystemMessage(SYSTEM_PROMPT.replace("{context}", context)),
         HumanMessage(question),
     ])
     return response.content
+
+
+def get_info_node(state: GraphState) -> GraphState:
+    reply = answer_store_question(state["text"])
+    return {"reply": reply, **log_step("get_info", "user=%s reply=%r", state["user_id"], short(reply))}

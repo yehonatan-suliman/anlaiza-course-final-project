@@ -10,7 +10,7 @@ flowchart TB
         subgraph backend["backend container: FastAPI + Discord bot"]
             bot["Discord bot<br/>discord_bot.py"]
             api["FastAPI<br/>main.py"]
-            flow["LangGraph flow<br/>graph.py"]
+            flow["LangGraph flow<br/>graph/"]
         end
         mcp["mcp<br/>MCP server over HTTP<br/>mcp_server/server.py<br/>read-only tools"]
         chunk["chunking-api<br/>FastAPI + Docling<br/>/chunk  /split"]
@@ -51,7 +51,7 @@ flowchart LR
     ans -->|change| change["change_order"] --> val
     ans -->|undo| undo["undo_change<br/>(code: order before<br/>the last change)"] --> confirm
     ans -->|confirm| pay["payment<br/>⏸ Pay / Cancel buttons"] --> done["confirm_buy<br/>inventory − items"] --> e4([reply])
-    ans -->|cancel| cancel["cancel_order"] --> e5([reply])
+    ans -->|cancel| cancel["cancel"] --> e5([reply])
     ans -->|other| other["answer_other"] --> classify
 
     auth -->|add_stock, admin| addstock["add_stock<br/>AI: split → match → amount"] --> vs["validate_stock<br/>(code)"] --> sc["stock_confirm<br/>⏸ Confirm / Cancel"] --> asd["add_stock_done<br/>inventory + items"] --> e6([reply])
@@ -65,7 +65,7 @@ flowchart LR
     cpa -->|cancel / no| cp
     cpa -->|other| other
     pc -->|confirm| apd["add_product_done<br/>products + inventory rows,<br/>vector search entry"] --> e9([reply])
-    pc -->|cancel| cp["cancel_product"] --> e10([reply])
+    pc -->|cancel| cp["cancel"] --> e10([reply])
 
     auth -->|add_info, admin| split["add_info<br/>split_text tool"] --> simp["add_info_simplify<br/>(LLM)"] --> head["add_info_heading<br/>get_headings tool"] --> save["add_info_save<br/>(code)"] --> e7([reply])
 ```

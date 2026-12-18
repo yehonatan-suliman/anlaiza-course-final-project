@@ -6,7 +6,7 @@ from database.sql_db import init_db
 from database.vector_db import db
 from discord_bot import client
 from fastapi import FastAPI
-from graph import init_graph
+from graph.run import init_graph
 from my_init import settings
 from utils.mcp_tools import load_catalog
 from utils.upload_data import build_references

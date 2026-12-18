@@ -19,7 +19,7 @@ def is_admin(user_id: str | int) -> bool:
 def router_auth(state: dict) -> str:
     """Conditional edge: name of the next node in the graph.
 
-    Non-admins asking for add_stock / add_info go to "deny";
+    Non-admins asking for add_stock / add_product / add_info go to "deny";
     everything else goes to the node named after the request type.
     """
     request_type = state["request_type"]
@@ -30,8 +30,8 @@ def router_auth(state: dict) -> str:
 
 # The customer's answer to "Your order: ... confirm?": intent -> next node
 ANSWER_ROUTES: dict[str, str] = {
-    "confirm": "payment",  # second confirmation: the Pay button (nodes/confirm_buy.py)
-    "cancel": "cancel_order",
+    "confirm": "payment",  # second confirmation: the Pay button (nodes/buy/pay.py)
+    "cancel": "cancel",
     "change": "change_order",
     "undo": "undo_change",  # back to the order before the last change (code, no LLM)
     "other": "answer_other",

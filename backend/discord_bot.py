@@ -1,5 +1,5 @@
 import discord
-from graph import run_graph
+from graph.run import run_graph
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 intents = discord.Intents.default()

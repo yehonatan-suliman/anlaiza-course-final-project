@@ -34,7 +34,7 @@ class VectorDB:
         return self.reference_vector.add_texts(texts, metadatas=metadatas)
 
     def add_reference(self, texts: list[str], metadatas: list[dict]) -> None:
-        """Add new chunks (e.g. an admin's info, nodes/add_info_structure.py) to the reference collection."""
+        """Add new chunks (e.g. an admin's info, nodes/add_info/) to the reference collection."""
         self.reference_vector.add_texts(texts, metadatas=metadatas)
 
     def has_reference(self) -> bool:

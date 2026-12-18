@@ -1,17 +1,10 @@
-"""Stock questions: an agent that answers with the MCP server's read tools (mcp_server/server.py).
-
-Adding stock is not here: see nodes/confirm_add_stock.py (written in code, one transaction).
-"""
+"""stock_question: any question about the products, answered by an agent with the MCP server's
+read tools (mcp_server/server.py). Adding stock is not here: see nodes/add_stock/."""
+from graph.state import GraphState
 from langchain.agents import create_agent
-from langchain_ollama import ChatOllama
-from my_init import settings
+from nodes.llm import llm
+from nodes.shared.logs import log_step, short
 from utils.mcp_tools import get_mcp_tools, mcp_client
-
-_llm = ChatOllama(
-    model=settings.llm_model,
-    base_url=settings.ollama_base_url,
-    temperature=0,
-)
 
 STOCK_QUESTION_PROMPT = (
     "You are a supermarket assistant answering questions about product availability, "
@@ -33,7 +26,11 @@ async def answer_stock_question(text: str) -> str:
     # One MCP session (one server process) per request, shared by all tool calls
     async with mcp_client() as client:
         tools = await get_mcp_tools(client)
-        agent = create_agent(model=_llm, tools=tools, system_prompt=STOCK_QUESTION_PROMPT)
+        agent = create_agent(model=llm, tools=tools, system_prompt=STOCK_QUESTION_PROMPT)
         result = await agent.ainvoke({"messages": [{"role": "user", "content": text}]})
     return result["messages"][-1].content.strip() or NO_ANSWER_REPLY
 
+
+async def stock_question_node(state: GraphState) -> GraphState:
+    reply = await answer_stock_question(state["text"])
+    return {"reply": reply, **log_step("stock_question", "user=%s reply=%r", state["user_id"], short(reply))}
