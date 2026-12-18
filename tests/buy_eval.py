@@ -115,7 +115,8 @@ CARD_Q = [H("add pepsi to the store"), A("New product: Pepsi\n- Price: missing\n
 STOCK_Q = [H("add more meat to the stock"), A("Which meat do you want: Ground beef or Chicken breast?")]
 REQUEST_CASES = [
     ("I want 2 milk 3% and 1 kg bananas", None, "buy"),
-    ("can I order a pizza?", None, "buy"),
+    ("could I get a pizza delivered?", None, "buy"),
+    ("can I order 3 hummus?", None, "buy"),
     ("1%", MILK_Q, "buy"),  # an answer continues the same type
     ("we received 20 cartons of milk 3%", None, "add_stock"),
     ("add 10 kg bananas to the stock", None, "add_stock"),
@@ -127,6 +128,12 @@ REQUEST_CASES = [
     ("remember that we close at 14:00 on Fridays", None, "add_info"),
     ("when do you open on Friday?", None, "get_info"),
     ("where is the store?", None, "get_info"),
+    ("do you deliver on Saturday?", None, "get_info"),
+    ("what's your name?", None, "get_info"),
+    # any question about the products is not get_info
+    ("do you sell pizza?", None, "stock_question"),
+    ("what is the price of the oat milk?", None, "stock_question"),
+    ("how big is a bag of rice?", None, "stock_question"),
     ("do you have oat milk?", None, "stock_question"),
     ("how much ketchop left?", None, "stock_question"),
     ("how much is the hummus?", None, "stock_question"),
