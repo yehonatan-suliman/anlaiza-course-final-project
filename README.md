@@ -102,7 +102,8 @@ can do that."
 | Message | What happens |
 |---|---|
 | `When do you open on Friday?` | RAG answer from the store document |
-| `Do you sell phones?` | "Sorry, I don't have that information." |
+| `What is the store manager's phone number?` | "Sorry, I don't have that information." (not in the store document) |
+| `Do you sell phones?` | stock agent: the store doesn't sell it (product questions never go to the store document) |
 | `Do you have oat milk? How much is it?` | stock agent with MCP tools |
 | `I want 2 milk 3% and 1 kg bananas` | priced order → `continue` → **Pay** button |
 | `add 2 hummus` (while an order waits) | the order is updated and shown again |

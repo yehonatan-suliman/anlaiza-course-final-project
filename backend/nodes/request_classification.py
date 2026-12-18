@@ -1,4 +1,7 @@
-"""Classifies a user message into one of five request types with a local Ollama LLM."""
+"""Classifies a user message into one of six request types with a local Ollama LLM.
+
+get_info is only for questions about the store itself (hours, delivery, policies, the assistant):
+a question about a product is stock_question, and wanting to order one is buy."""
 from typing import Literal
 
 from langchain_core.messages import BaseMessage

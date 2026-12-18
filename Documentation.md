@@ -105,8 +105,20 @@ checkpointer and starts the bot. The bot calls the flow directly in the same pro
 ### The flow (`backend/graph.py`, LangGraph)
 Every message goes through one graph:
 
-1. **classify**: the LLM picks the request type (`buy`, `add_stock`, `add_product`, `add_info`, `get_info`,
-   `stock_question`) as a Pydantic object.
+1. **classify**: the LLM picks the request type as a Pydantic object, using the last 3 Discord
+   request/reply pairs (a short answer like "1%" or "4.90" continues the type it answers):
+
+   | Type | When |
+   |---|---|
+   | `buy` | wanting to order or get products, also asked as a question ("can I order 3 hummus?", "could I get a pizza delivered?") |
+   | `stock_question` | **any** other question about the products: sold?, in stock?, how many left, price, size, details |
+   | `get_info` | **only** questions about the store itself: hours, location, delivery, payment, policies, staff, the assistant |
+   | `add_stock` | (admins) adding quantity of products the store sells |
+   | `add_product` | (admins) a new product for the catalog |
+   | `add_info` | (admins) a statement of a fact about the store or the assistant |
+
+   So a question about a product never goes to the store document (RAG): "do you sell pizza?" is
+   answered from the database, and "delivery" alone is get_info but "bring me 2 milks" is buy.
 2. **router_auth**: admin-only types (`add_stock`, `add_product`, `add_info`) are checked against the `staff`
    table *in code*; non-admins go to `deny`.
 3. The handler for the type runs (below).
@@ -279,12 +291,21 @@ PostgreSQL always enforces them.
 
 ### Understanding test (`tests/buy_eval.py`)
 Runs the real AI steps + the code checks on fixed messages and compares them with what's expected
-(no database writes). Three sections: **buy** (split → match → amount → validation), **add stock**
-(spelling: "beaf", "katchop"; "add 20" after a question about one product; "40 bag of maku"),
-and **add product** as cart conversations (the first message makes the card, every next one is a
-change; guesses, missing price / stock, NIS, duplicates). Run it from the project root after any
-prompt change (it uses the same ChromaDB folder as the bot):
-`.venv/Scripts/python.exe tests/buy_eval.py`. It needs Ollama and takes about 2 minutes.
+(no database writes). Six sections:
+
+| Section | What it checks |
+|---|---|
+| Buy | split → match → amount → validation ("6-pack", eggs, "the same as before", changes) |
+| Add stock | spelling ("beaf", "katchop"), "add 20" after a question about one product, "40 bag of maku" |
+| Add product | cart conversations: the first message makes the card, every next one is a change (guesses, missing price / stock, NIS, duplicates) |
+| Request type | every type of `classify`, incl. follow-ups from the history and "product questions are never get_info" |
+| Order answer | every intent of `classify_answer`: confirm, cancel, change, undo, other |
+| Product answer | the same classifier on the product card (incomplete and complete): cancel ("no"), change, confirm, other |
+
+Test messages are worded differently from the prompts' examples, so a pass means the AI understood
+and didn't just copy an example. Run it from the project root after any prompt change (it uses the
+same ChromaDB folder as the bot): `.venv/Scripts/python.exe tests/buy_eval.py`. It needs Ollama
+and takes a few minutes (longer when the model is loading).
 
 ## Tools
 
