@@ -56,9 +56,14 @@ flowchart LR
 
     auth -->|add_stock, admin| addstock["add_stock<br/>AI: split → match → amount"] --> vs["validate_stock<br/>(code)"] --> sc["stock_confirm<br/>⏸ Confirm / Cancel"] --> asd["add_stock_done<br/>inventory + items"] --> e6([reply])
 
-    auth -->|add_product, admin| addprod["add_product<br/>AI: details + packaging"] --> vp["validate_product<br/>(code: checks, duplicates)"]
-    vp -->|missing details| e8([question to admin])
-    vp --> pc["product_confirm<br/>⏸ Confirm / Cancel"]
+    auth -->|add_product, admin| addprod["add_product<br/>AI: details + packaging,<br/>guessed like similar products"] --> vp["validate_product<br/>(code: checks, duplicates)"]
+    vp -->|no name| e8([question to admin])
+    vp --> pc["product_confirm<br/>⏸ product card<br/>(buttons only when complete)"]
+    pc -->|typed answer| cpa{"classify_product_answer<br/>(LLM)"}
+    cpa -->|change| cprod["change_product<br/>AI: card + change"] --> vp
+    cpa -->|confirm| apd
+    cpa -->|cancel / no| cp
+    cpa -->|other| other
     pc -->|confirm| apd["add_product_done<br/>products + inventory rows,<br/>vector search entry"] --> e9([reply])
     pc -->|cancel| cp["cancel_product"] --> e10([reply])
 

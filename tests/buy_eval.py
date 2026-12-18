@@ -1,4 +1,4 @@
-"""Buy, add-stock and add-product understanding test: real AI steps + validation, compared with what's expected.
+"""Buy, add-stock, add-product and classification understanding test: real AI steps + validation, compared with what's expected.
 
 Needs Ollama and the database, like the bot. Run from the project root after any prompt change:
     .venv/Scripts/python.exe tests/buy_eval.py
@@ -11,6 +11,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from langchain_core.messages import AIMessage as A, HumanMessage as H  # noqa: E402
 from database.vector_db import db  # noqa: E402
+from nodes.answer_classification import classify_answer  # noqa: E402
+from nodes.request_classification import classify_request  # noqa: E402
 from nodes.buy_request_structure import structure_buy_request, structure_stock_request  # noqa: E402
 from nodes.buy_request_validation import BuyRequest, OrderItem, validate_buy_request  # noqa: E402
 from nodes.add_product import product_card, structure_new_product, validate_new_product  # noqa: E402
@@ -62,6 +64,9 @@ STOCK_CASES = [
     ("add 5 breads", None, {}, True),
     ("add 5 pizzas", None, {}, True),
     ("20 cartons of milk 3% and 30 kg bananna", None, {"Milk 3%": 20, "Bananas": 30}, False),
+    # Maku comes in a bag of 40: a number before 'bag' counts bags, even written singular
+    ("add to the stoke 40 bag of maku", None, {"Maku": 40}, False),
+    ("add a bag of maku", None, {"Maku": 1}, False),
 ]
 
 # Add product works like a cart: the first message makes the product card, every next message is a
@@ -103,6 +108,84 @@ PRODUCT_CASES = [
                                             "container_amount": 500, "unit": "g", "starting_stock": 0},
                                             "or_ask": ["Chomos is already in the store"]})],
 ]
+
+
+# Classify the request (classify node): (message, history, expected type)
+CARD_Q = [H("add pepsi to the store"), A("New product: Pepsi\n- Price: missing\nWhat is the price, in NIS?")]
+STOCK_Q = [H("add more meat to the stock"), A("Which meat do you want: Ground beef or Chicken breast?")]
+REQUEST_CASES = [
+    ("I want 2 milk 3% and 1 kg bananas", None, "buy"),
+    ("can I order a pizza?", None, "buy"),
+    ("1%", MILK_Q, "buy"),  # an answer continues the same type
+    ("we received 20 cartons of milk 3%", None, "add_stock"),
+    ("add 10 kg bananas to the stock", None, "add_stock"),
+    ("beef", STOCK_Q, "add_stock"),
+    ("add a new product: almond milk, 14.90 per 1 liter carton", None, "add_product"),
+    ("we now sell mango, 12.90 per kilo", None, "add_product"),
+    ("4.90", CARD_Q, "add_product"),
+    ("add info: the store manager's name is Dan", None, "add_info"),
+    ("remember that we close at 14:00 on Fridays", None, "add_info"),
+    ("when do you open on Friday?", None, "get_info"),
+    ("where is the store?", None, "get_info"),
+    ("do you have oat milk?", None, "stock_question"),
+    ("how much ketchop left?", None, "stock_question"),
+    ("how much is the hummus?", None, "stock_question"),
+]
+
+# Classify the answer to an order (classify_answer): (answer, expected intent)
+ORDER_SHOWN = "- 2 x Milk 3% (carton of 1 liter): 6.90 NIS / carton = 13.80 NIS\nTotal: 13.80 NIS"
+ORDER_ANSWER_CASES = [
+    ("continue", "confirm"), ("yes please, go ahead", "confirm"), ("looks good", "confirm"),
+    ("cancel", "cancel"), ("forget it, I don't want anything", "cancel"),
+    ("add 2 hummus", "change"), ("no, I wanted milk 1%", "change"), ("also a cola please", "change"),
+    ("undo", "undo"), ("I was wrong, go back", "undo"),
+    ("when do you close today?", "other"), ("is there cola?", "other"),
+]
+
+# Classify the answer to a product card (classify_product_answer): (answer, card complete?, expected intent)
+PRODUCT_ANSWER_CASES = [
+    ("no", False, "cancel"), ("forget it, I don't want to add it", False, "cancel"), ("cancel", True, "cancel"),
+    ("the price is 7.90 and we have 12", False, "change"), ("category drinks", True, "change"),
+    ("make it a bottle of 1.5 liter", True, "change"), ("we have 20", False, "change"),
+    ("yes, save it", True, "confirm"), ("looks good", True, "confirm"),
+    ("when do you close today?", False, "other"), ("do you have oat milk?", True, "other"),
+]
+CARD_INCOMPLETE = {"name": "Speed milk", "category": "Dairy", "price": None, "container": "carton",
+                   "container_amount": 1.0, "unit": "liter", "starting_stock": None, "guessed": ["category", "packaging"]}
+CARD_COMPLETE = {**CARD_INCOMPLETE, "price": 7.9, "starting_stock": 12, "guessed": []}
+
+
+async def classify_tests() -> list[tuple[str, int, int]]:
+    """The three classifiers; returns (section, passed, total) per section."""
+    results = []
+
+    passed = 0
+    for text, history, expected in REQUEST_CASES:
+        start = time.time()
+        got = (await asyncio.to_thread(classify_request, text, history)).request_type
+        passed += got == expected
+        print(f"{'PASS' if got == expected else 'FAIL'} request {text!r:58} {time.time() - start:4.1f}s  -> {got}"
+              + ("" if got == expected else f"  expected={expected}"))
+    results.append(("Request type", passed, len(REQUEST_CASES)))
+
+    passed = 0
+    for answer, expected in ORDER_ANSWER_CASES:
+        got = await classify_answer(answer, ORDER_SHOWN)
+        passed += got == expected
+        print(f"{'PASS' if got == expected else 'FAIL'} order answer {answer!r:45} -> {got}"
+              + ("" if got == expected else f"  expected={expected}"))
+    results.append(("Order answer", passed, len(ORDER_ANSWER_CASES)))
+
+    passed = 0
+    for answer, complete, expected in PRODUCT_ANSWER_CASES:
+        card = CARD_COMPLETE if complete else CARD_INCOMPLETE
+        problems = [] if complete else ["What is the price, in NIS?", "How many are in stock now?"]
+        got = await classify_answer(answer, product_card(card, problems))  # as classify_product_answer does
+        passed += got == expected
+        print(f"{'PASS' if got == expected else 'FAIL'} card answer {answer!r:45} {'complete' if complete else 'missing ':8} -> {got}"
+              + ("" if got == expected else f"  expected={expected}"))
+    results.append(("Product answer", passed, len(PRODUCT_ANSWER_CASES)))
+    return results
 
 
 def _check_product(card, problems, note, expected) -> bool:
@@ -160,7 +243,10 @@ async def main():
     s_passed, s_total = await stock_tests(catalog)
     print("\n--- Add product ---")
     p_passed, p_total = await product_tests()
-    print(f"\nBuy: {passed}/{len(CASES)}   Add stock: {s_passed}/{s_total}   Add product: {p_passed}/{p_total} passed")
+    print("\n--- Classify ---")
+    classified = await classify_tests()
+    print(f"\nBuy: {passed}/{len(CASES)}   Add stock: {s_passed}/{s_total}   Add product: {p_passed}/{p_total}   "
+          + "   ".join(f"{name}: {ok}/{total}" for name, ok, total in classified) + "   passed")
 
 
 async def stock_tests(catalog) -> tuple[int, int]:

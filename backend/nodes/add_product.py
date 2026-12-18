@@ -210,7 +210,12 @@ _CURRENCY = r"(?:\$|usd\b|dollars?\b|€|eur\b|euros?\b)"
 _SINGLE_CONTAINERS = {"bottle", "can", "jar", "cup", "tub", "loaf", "piece"}
 # Words that say how a product is sold, never what it is (the name check, without a final 's')
 _CONTAINER_WORDS = _SINGLE_CONTAINERS | {"pack", "package", "packet", "carton", "bag", "box", "bundle", "byweight"}
-_NO_STOCK = r"\b(?:none|zero|nothing|empty|no stock|out of stock)\b"
+# A size written by the admin: word -> (unit, factor). Longest words first, so 'kg' isn't read as 'g'
+_SIZE_UNITS = {"kilograms": ("kg", 1), "kilogram": ("kg", 1), "kilo": ("kg", 1), "kg": ("kg", 1),
+               "grams": ("g", 1), "gram": ("g", 1), "gr": ("g", 1), "g": ("g", 1),
+               "liters": ("liter", 1), "liter": ("liter", 1), "litres": ("liter", 1), "litre": ("liter", 1),
+               "ml": ("liter", 0.001), "l": ("liter", 1)}
+_NO_STOCK =r"\b(?:none|zero|nothing|empty|no stock|out of stock)\b"
 
 
 def _was_written(number: float, text: str) -> bool:
@@ -235,6 +240,11 @@ def _guessed(new: NewProduct) -> list[str]:
     last = text.splitlines()[-1] if text else ""  # the admin's latest message
     if new.starting_stock is None and re.search(_NO_STOCK, last):
         new.starting_stock = 0  # 'none in stock': the AI often leaves 0 empty
+    sizes = re.findall(rf"({_NUMBER})\s*({'|'.join(_SIZE_UNITS)})\b", last)
+    if len(sizes) == 1 and new.container != "by_weight":  # the admin wrote ONE size ('a 200 g pack'): it wins over the AI's
+        number, unit = sizes[0]
+        unit, factor = _SIZE_UNITS[unit]
+        new.container_amount, new.unit = float(number) * factor, unit
     pieces = re.search(rf"({_NUMBER})\s*(?:pieces?|pcs|units?)\b", last)
     if pieces and new.container_amount == float(pieces.group(1)):
         new.unit = "unit"  # '18 pieces' counts pieces, whatever unit the AI picked
@@ -383,7 +393,8 @@ def product_card(card: dict, problems: list[str], note: str = "") -> str:
 
 def product_confirm_node(state: dict) -> Command:
     """Show the card and pause. No side effects (re-run on resume).
-    Typed text -> change_product; Confirm (only without problems) -> add_product_done; Cancel."""
+    Buttons: Confirm (only without problems) -> add_product_done; Cancel -> cancel_product.
+    Typed text -> classify_product_answer (confirm / cancel / change / other, like an order's answer)."""
     card, problems = state["new_product"], state.get("product_problems") or []
     question = product_card(card, problems, state.get("product_note") or "")
     # buttons only when it can be saved; while something is missing the admin just writes
@@ -395,12 +406,8 @@ def product_confirm_node(state: dict) -> Command:
         if answer.get("button") == "cancel":
             return Command(goto="cancel_product")
         return Command(goto="product_confirm")
-    word = answer.strip().lower().strip(".!")
-    if word in ("cancel", "stop"):
-        return Command(goto="cancel_product")
-    if word in ("confirm", "yes", "ok", "continue", "save") and not problems:
-        return Command(goto="add_product_done")
-    return Command(goto="change_product", update={"answer": answer})
+    # typed text: the AI interprets it in classify_product_answer (an AI call can't be in this node)
+    return Command(goto="classify_product_answer", update={"answer": answer})
 
 
 # ---------- 4. save (code) ----------

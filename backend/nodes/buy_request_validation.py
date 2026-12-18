@@ -25,6 +25,9 @@ class OrderItem(BaseModel):
     product_id: int
     product_name: str
     quantity: float  # number of containers (kg for by_weight products)
+    by_weight: bool = False            # quantity is kg
+    container: str | None = None       # 'bag', 'carton' ... (None: by weight / older saved orders)
+    container_size: str | None = None  # how much one holds, for messages: '40', '1 liter', '500 g'
 
 
 class BuyRequest(BaseModel):
@@ -155,7 +158,10 @@ def validate_buy_request(extraction: Extraction, catalog: dict[int, dict], check
             notes.append(problem)
         else:
             # The name comes from the catalog, not from the LLM
-            items.append(OrderItem(product_id=product_id, product_name=product["name"], quantity=quantity))
+            by_weight = product["container"] == "by_weight"
+            items.append(OrderItem(product_id=product_id, product_name=product["name"], quantity=quantity, by_weight=by_weight,
+                                   container=None if by_weight else product["container"],
+                                   container_size=None if by_weight else container_size(product)))
 
     if unknown:
         notes.append(f"I couldn't find these in our store: {', '.join(unknown)}.")

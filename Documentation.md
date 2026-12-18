@@ -78,9 +78,14 @@ flowchart LR
 
     auth -->|add_stock, admin| addstock["add_stock<br/>AI: split → match → amount"] --> vs["validate_stock<br/>(code)"] --> sc["stock_confirm<br/>⏸ Confirm / Cancel"] --> asd["add_stock_done<br/>inventory + items"] --> e6([reply])
 
-    auth -->|add_product, admin| addprod["add_product<br/>AI: details + packaging"] --> vp["validate_product<br/>(code: checks, duplicates)"]
-    vp -->|missing details| e8([question to admin])
-    vp --> pc["product_confirm<br/>⏸ Confirm / Cancel"]
+    auth -->|add_product, admin| addprod["add_product<br/>AI: details + packaging,<br/>guessed like similar products"] --> vp["validate_product<br/>(code: checks, duplicates)"]
+    vp -->|no name| e8([question to admin])
+    vp --> pc["product_confirm<br/>⏸ product card<br/>(buttons only when complete)"]
+    pc -->|typed answer| cpa{"classify_product_answer<br/>(LLM)"}
+    cpa -->|change| cprod["change_product<br/>AI: card + change"] --> vp
+    cpa -->|confirm| apd
+    cpa -->|cancel / no| cp
+    cpa -->|other| other
     pc -->|confirm| apd["add_product_done<br/>products + inventory rows,<br/>vector search entry"] --> e9([reply])
     pc -->|cancel| cp["cancel_product"] --> e10([reply])
 
@@ -145,16 +150,20 @@ Example (one order):
   2. *match* (per item; the whole catalog is never in a prompt): an agent with one tool,
      `search_products`, a vector search over the products in ChromaDB (`products` collection, by
      meaning: "soda" → Cola, "beaf" → Ground beef, "meat" → the meats). The tool returns only the
-     results close to the best one ("eggs" → Eggs, not Butter). The agent returns the ids the item
-     could mean; code keeps only ids the search really showed, takes a product whose full name is
-     in the item directly, and decides: one id → found, several → "Which milk do you want: …?",
-     none → "We don't sell pizza."
+     results close to the best one ("eggs" → Eggs, not Butter), plus every product whose name has
+     the searched word ("water" → Salt water *and* Mineral water). The agent returns the ids the item
+     could mean; code keeps only ids the search really showed and checks two exact things first:
+     a product whose full name is in the item is taken directly, and if exactly one found product
+     is spelled almost like a word of the item it is taken ("beaf" → Ground beef, "katchop" →
+     Ketchop; the vector search alone ranks spelling mistakes badly). Then code decides: one id →
+     found, several → "Which milk do you want: …?", none → "We don't sell pizza."
   3. *amount* (per item, knowing the product): the number and what it counts ("a 6-pack of water"
-     → 1 pack, "half a kilo of cheese" → 0.5 kg).
+     → 1 pack, "half a kilo of cheese" → 0.5 kg, "40 bag of maku" → 40 bags, even when a bag holds 40).
   Steps 2–3 run for all items at once. The questions are written by code, so the model can't invent them.
 - **validate_order** (code, no LLM): the id must exist; the amount is converted to containers with
   the real container sizes ("6 eggs" with cartons of 12 → a question, not a guess); stock is checked.
-- **calculate_price** (code): prices come from the database, never from the LLM.
+- **calculate_price** (code): prices come from the database, never from the LLM. Every line shows
+  how much one container holds: "1 x Maku (bag of 40): 17.00 NIS / bag" (by-weight lines: "1 kg Bananas").
 - **confirm_order**: the graph pauses (`interrupt`) and shows the priced order. The customer's answer
   is classified (confirm / cancel / change / other); "add 2 hummus" changes the order and loops
   back to validation.
@@ -162,23 +171,59 @@ Example (one order):
   `inventory` table in one transaction (`WHERE quantity >= q`), so two customers can't buy the last item.
 
 ### Add product (admins, `nodes/add_product.py`)
-A new product for the catalog, e.g. "add a new product: almond milk, 14.90 per 1 liter carton, we have 20".
-1. **add_product**: two small AI calls at the same time read the *details* (name, price, category,
-   starting stock) and the *packaging* (container, size, unit; "per kilo" → sold by weight). With the
-   Discord history, a follow-up answer ("9.90, a 200 g pack") completes a product started before.
-2. **validate_product** (code) checks: missing details → the admin is asked for them; price and size must be > 0; the same
-   name, also with the size ("Cola" + 1.5 liter = Cola 1.5L), is refused with a hint to use add stock;
-   a very similar product (vector distance < 0.25) is noted in the confirmation. The whole catalog
-   is never loaded: ChromaDB finds the 5 closest products, their real rows are read from the
-   database by id, and one exact database query (name, lower-case, without spaces) is the safety
-   net in case ChromaDB is out of date. The prompts' category / container lists are DISTINCT queries.
-3. **product_confirm**: Confirm / Cancel buttons with a summary.
+A new product for the catalog. It works like a buy cart: the product is a **card** the admin sees,
+changes by typing, and confirms.
+
+```
+> add pepper
+New product: Pepper
+- Category: Produce (my guess)
+- Sold as: sold by weight (price per kg) (my guess)
+- Price: missing
+- Starting stock: missing
+What is the price, in NIS?
+How many are in stock now? (write e.g. 'we have 20', or 'none')
+
+> 6.90, we have 30          -> the card again, now with [Confirm] [Cancel]
+```
+
+1. **add_product** (AI): two small calls at the same time read the *details* (name, price,
+   category, starting stock) and the *packaging* (container, size, unit; "per kilo" → by weight).
+   - **Guesses:** the category and packaging are guessed when not said, *like the most similar
+     existing products*: ChromaDB finds the 5 closest products, their rows are read from the
+     database, and both prompts get them ("- Apples (Produce): container 'by_weight'" → a new kiwi
+     is sold by weight too).
+   - **Never guessed:** the price and the starting stock.
+2. **validate_product** (code, one function per check) returns the card and **all** its problems at once:
+   - *written or guessed* (`_guessed`): a price or stock the admin never wrote is removed; a
+     category / packaging not written is marked "(my guess)". "none in stock" → 0; "18 pieces"
+     counts pieces; one size written in the message ("a 200 g pack") wins over the AI's.
+   - *name* (`_clean_name`): a container word ("package") is never the name.
+   - *price* (`_price_problems`): missing, not in NIS ("4$" → "Prices are in NIS…"), or ≤ 0.
+   - *stock* (`_stock_problems`): missing.
+   - *packaging* (`_packaging_problems`): "a bottle of 18 pieces?" → did you mean a pack of 18?
+   - *duplicates* (`_duplicate_check`): the same name, also with the size ("Cola" + 1.5 liter =
+     Cola 1.5L) is a problem; a very similar product (vector distance < 0.25) is a note. The whole
+     catalog is never loaded: ChromaDB's 5 closest products + their database rows, and one exact
+     database query (name, lower-case, without spaces) as the safety net.
+3. **product_confirm**: shows the card and pauses.
+   - While anything is missing or wrong: plain text, no buttons ("Cancel (write 'cancel')").
+   - When it is complete: Confirm and Cancel buttons.
+   - A typed message is interpreted by the AI in **classify_product_answer** (the same classifier
+     as an order's answer, given the card):
+     - *change* ("price 4.90", "category snacks") → **change_product** (AI gets the card + the
+       change and returns the whole card) → validate_product → the card again;
+     - *cancel* ("no", "forget it") → cancelled;
+     - *confirm* ("yes, save it") → saved, only when the card is complete (else the card again);
+     - *other* (a question, a new request) → the card is dropped and the message is handled as a new request.
 4. **add_product_done**: the product and its inventory row are inserted in one transaction, then the
    product is added to the vector search right away (never a duplicate entry: id = product id).
 
 ### Add stock (admins, `confirm_add_stock.py`)
-The same extraction and validation as buying (without the stock check), then a Confirm button, then
-the items are *added* to the `inventory` table in one transaction (a row is created for a product that has none yet).
+The same extraction and validation as buying (without the stock check), with its own split prompt
+("add 20" right after "how much ketchop left?" → 20 Ketchop; "add 20 bottles to the cola"). Then a
+Confirm button with the container sizes ("- 40 x Maku (bag of 40)", "- 30 kg Bananas"), then the
+items are *added* to the `inventory` table in one transaction (a row is created for a product that has none yet).
 
 ### Store questions: RAG (`nodes/respone_get_info.py`)
 The question is embedded and the closest chunks are fetched from ChromaDB. Chunks farther than a
@@ -210,7 +255,7 @@ A FastMCP server over the `products` and `inventory` tables. In Docker it is its
 ### Storage
 | Store | Holds |
 |---|---|
-| PostgreSQL (SQLite locally) | `products` (what the store sells: name, category, price, container), `inventory` (how many containers of each product are in stock), `staff`, and the LangGraph checkpoints (paused orders) |
+| PostgreSQL (SQLite locally) | `products` (what the store sells: name, category, price, container), `inventory` (how many containers of each product are in stock; deleted with its product), `staff`, and the LangGraph checkpoints (paused orders) |
 | ChromaDB | the store document's chunks and admin-added information; `products`: the catalog for search by meaning |
 | Redis | which conversation each customer is in now (expires after 24 h) |
 
@@ -226,6 +271,20 @@ SQLite (local) and PostgreSQL (Docker), and running them again changes nothing.
 - **Adding one:** change `database/models.py`, then `alembic revision --autogenerate -m "..."`.
 
 LangGraph's checkpoint tables are managed by the checkpointer itself, so the migrations skip them.
+
+SQLite ignores foreign keys unless every connection switches them on, so `database/sql_db.py` runs
+`PRAGMA foreign_keys=ON` on each SQLite connection. Without it, deleting a product left its
+`inventory` row behind, and the next new product (SQLite reuses the id) failed to insert.
+PostgreSQL always enforces them.
+
+### Understanding test (`tests/buy_eval.py`)
+Runs the real AI steps + the code checks on fixed messages and compares them with what's expected
+(no database writes). Three sections: **buy** (split → match → amount → validation), **add stock**
+(spelling: "beaf", "katchop"; "add 20" after a question about one product; "40 bag of maku"),
+and **add product** as cart conversations (the first message makes the card, every next one is a
+change; guesses, missing price / stock, NIS, duplicates). Run it from the project root after any
+prompt change (it uses the same ChromaDB folder as the bot):
+`.venv/Scripts/python.exe tests/buy_eval.py`. It needs Ollama and takes about 2 minutes.
 
 ## Tools
 

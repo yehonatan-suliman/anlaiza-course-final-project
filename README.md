@@ -107,7 +107,8 @@ can do that."
 | `I want 2 milk 3% and 1 kg bananas` | priced order → `continue` → **Pay** button |
 | `add 2 hummus` (while an order waits) | the order is updated and shown again |
 | `We received 20 cartons of milk 3%` (admin) | **Confirm** button → stock is increased |
-| `Add a new product: almond milk, 14.90 per 1 liter carton, we have 20` (admin) | **Confirm** button → the product is added to the store |
+| `Add a new product: almond milk, 14.90 per 1 liter carton, we have 20` (admin) | product card → **Confirm** button → the product is added to the store |
+| `add pepper` (admin) → `6.90, we have 30` | card with guessed category / packaging, asks the price and stock → typed answers update the card → **Confirm** |
 | `add info: the store manager's name is Dan` (admin) | saved to the knowledge base with a heading |
 
 ## Troubleshooting
@@ -117,6 +118,7 @@ can do that."
 | The bot doesn't answer | `DISCORD_TOKEN` set? **Message Content Intent** on? `docker compose logs backend` |
 | `Connection refused` to Ollama | Ollama running on the host? (`ollama list`); in Docker it is `host.docker.internal:11434` |
 | Backend or mcp doesn't start | `docker compose logs migrate`: a failed migration stops them |
+| Checking the AI after a prompt change | `.venv/Scripts/python.exe tests/buy_eval.py` from the project root (needs Ollama, ~2 min) |
 | First start is slow | the chunking API downloads Docling's models once (kept in the `hf-models` volume) |
 | Answers are slow | every request makes several LLM calls; a GPU for Ollama helps a lot |
 

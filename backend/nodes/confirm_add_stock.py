@@ -19,7 +19,16 @@ BUTTONS = ["confirm", "cancel"]
 
 
 def stock_lines(order: BuyRequest) -> str:
-    return "\n".join(f"- {item.quantity:g} x {item.product_name}" for item in order.items)
+    """'- 40 x Maku (bag of 40)' / '- 30 kg Bananas': what each line adds, with the container size."""
+    lines = []
+    for item in order.items:
+        if item.container_size:
+            lines.append(f"- {item.quantity:g} x {item.product_name} ({item.container} of {item.container_size})")
+        elif item.by_weight:
+            lines.append(f"- {item.quantity:g} kg {item.product_name}")
+        else:
+            lines.append(f"- {item.quantity:g} x {item.product_name}")
+    return "\n".join(lines)
 
 
 def stock_confirm_node(state: dict) -> Command:

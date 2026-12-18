@@ -19,7 +19,10 @@ add_stock (admins) -> validate_stock -> stock_confirm (Confirm/Cancel buttons) -
 
 add_product (admins, AI reads + guesses category/packaging) -> validate_product (code checks)
   -> product_confirm (the product card, like a cart; pauses)
-        typed text -> change_product (AI: card + change) -> validate_product -> product_confirm
+        typed text -> classify_product_answer (AI, like an order's answer):
+            change -> change_product (AI: card + change) -> validate_product -> product_confirm
+            'no' / cancel -> cancel_product; confirm -> add_product_done (when complete);
+            other (a question, a new request) -> answer_other -> classify
         Confirm (only when price + stock are given and nothing is wrong) -> add_product_done
             (code inserts it, adds it to the vector search) -> END
         Cancel -> cancel_product -> END
@@ -59,6 +62,7 @@ from nodes.add_info_structure import (
 )
 from nodes.add_product import (
     NewProduct,
+    product_card,
     product_confirm_node,
     product_summary,
     save_new_product,
@@ -140,7 +144,7 @@ def _order_lines(order: BuyRequest) -> str:
     lines = []
     for item in order.items:
         amount = f"{item.quantity:g} kg" if item.price_unit == "kg" else f"{item.quantity:g} x"
-        size = f" ({item.price_unit} of {item.container_size})" if item.container_size else ""
+        size = f" ({item.container} of {item.container_size})" if item.container_size else ""
         lines.append(f"- {amount} {item.product_name}{size}: {item.unit_price:.2f} NIS / {item.price_unit}"
                      f" = {item.line_total:.2f} NIS")
     lines.append(f"Total: {order.total:.2f} NIS")
@@ -399,6 +403,23 @@ async def add_product_node(state: GraphState) -> GraphState:
     }
 
 
+async def classify_product_answer_node(state: GraphState) -> Command:
+    """The admin's typed answer to the product card, like an order's answer (nodes/answer_classification.py):
+    'no' / 'forget it' -> cancel, 'yes' -> confirm (only when complete), 'price 5' -> change,
+    a question or a new request -> other (the card is dropped, the message handled as new)."""
+    card, problems = state["new_product"], state.get("product_problems") or []
+    intent = await classify_answer(state["answer"], product_card(card, problems), state.get("history"))
+    log = _log("classify_product_answer", "user=%s answer=%r -> %s", state["user_id"], _short(state["answer"]), intent)
+    if intent == "cancel":
+        return Command(goto="cancel_product", update=log)
+    if intent == "confirm":
+        # not complete yet: show the card again (it says what is missing)
+        return Command(goto="product_confirm" if problems else "add_product_done", update=log)
+    if intent == "other":
+        return Command(goto="answer_other", update={**log, "new_product": None})
+    return Command(goto="change_product", update=log)  # change (undo: also read as a change to the card)
+
+
 async def change_product_node(state: GraphState) -> GraphState:
     """A typed change to the product card ('price 4.90', 'category snacks'): the AI gets the card +
     the change and returns the whole card; validate_product checks it again."""
@@ -484,7 +505,9 @@ def build_graph() -> StateGraph:
     graph.add_node("add_product", add_product_node)
     graph.add_node("validate_product", validate_product_node, destinations=("product_confirm", END))
     graph.add_node("product_confirm", product_confirm_node,
-                   destinations=("add_product_done", "cancel_product", "change_product", "product_confirm"))
+                   destinations=("add_product_done", "cancel_product", "classify_product_answer", "product_confirm"))
+    graph.add_node("classify_product_answer", classify_product_answer_node,
+                   destinations=("add_product_done", "cancel_product", "change_product", "product_confirm", "answer_other"))
     graph.add_node("change_product", change_product_node)
     graph.add_node("add_product_done", add_product_done_node)
     graph.add_node("cancel_product", cancel_product_node)

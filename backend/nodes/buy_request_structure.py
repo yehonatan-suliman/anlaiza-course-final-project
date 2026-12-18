@@ -145,6 +145,8 @@ _AMOUNT_PROMPT = ChatPromptTemplate.from_messages([
         "Examples:\n"
         "'6 eggs' -> 6, 'eggs'\n"
         "'2 cartons of eggs' -> 2, 'cartons'\n"
+        "A number BEFORE a container word counts containers, also when the word is written singular: "
+        "'40 bag of maku' -> 40, 'bag' (40 bags, even if one bag holds 40)\n"
         "'2 dozen eggs' -> 24, 'eggs' (a dozen is 12)\n"
         "'half a kilo of yellow cheese' -> 0.5, 'kg'\n"
         "'500 g cheese' -> 500, 'g'\n"

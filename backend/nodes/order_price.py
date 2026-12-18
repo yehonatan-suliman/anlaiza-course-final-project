@@ -7,7 +7,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from pydantic import Field
 
-from nodes.buy_request_validation import BuyRequest, OrderItem, container_size
+from nodes.buy_request_validation import BuyRequest, OrderItem
 
 _AGOROT = Decimal("0.01")
 
@@ -16,7 +16,6 @@ class PricedItem(OrderItem):
     unit_price: float  # NIS per container (per kg for by_weight products)
     price_unit: str    # what unit_price is per: 'carton', 'bag', 'kg', ...
     line_total: float  # quantity * unit_price, NIS
-    container_size: str | None = None  # how much one container holds: '40', '1 liter', '500 g' (None by weight)
 
 
 class PricedOrder(BuyRequest):
@@ -42,6 +41,5 @@ def price_order(order: BuyRequest, catalog: dict[int, dict]) -> PricedOrder:
             unit_price=float(_money(unit_price)),
             price_unit="kg" if product["container"] == "by_weight" else product["container"],
             line_total=float(line_total),
-            container_size=None if product["container"] == "by_weight" else container_size(product),
         ))
     return PricedOrder(items=items, unclear=order.unclear, total=float(total))
