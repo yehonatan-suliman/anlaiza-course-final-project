@@ -11,6 +11,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=BACKEND_DIR / ".env", extra="ignore")
 
     discord_token: str | None = None
+    # ChromaDB: the chroma server (e.g. chroma:8000 in Docker); if CHROMA_HOST is empty, the local
+    # folder DB_PATH is used instead
+    chroma_host: str | None = None
+    chroma_port: int = 8000
     db_path: str = "./chroma_db"
     embedding_model: str = "nomic-embed-text"
     llm_model: str = "qwen3:4b-instruct"

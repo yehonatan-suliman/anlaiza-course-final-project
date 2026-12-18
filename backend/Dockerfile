@@ -19,6 +19,6 @@ COPY backend/ backend/
 
 EXPOSE 8000
 
-# Run from /app: DB_PATH (./chroma_db) and REFERENCE_PDF (./data/docs/...) are relative to it.
+# Run from /app: REFERENCE_PDF (./data/docs/...) is relative to it (the vector DB is the chroma service).
 # No --reload in the container.
 CMD ["uvicorn", "main:app", "--app-dir", "backend", "--host", "0.0.0.0", "--port", "8000"]

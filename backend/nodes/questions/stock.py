@@ -1,8 +1,10 @@
 """stock_question: any question about the products, answered by an agent with the MCP server's
-read tools (mcp_server/server.py). Adding stock is not here: see nodes/add_stock/."""
+read tools (mcp_server/server.py). Adding stock is not here: see nodes/add_stock/.
+A follow-up ('how much is it?') is first made a complete question from the history (standalone.py)."""
 from graph.state import GraphState
 from langchain.agents import create_agent
 from nodes.llm import llm
+from nodes.questions.standalone import standalone_question
 from nodes.shared.logs import log_step, short
 from utils.mcp_tools import get_mcp_tools, mcp_client
 
@@ -32,5 +34,7 @@ async def answer_stock_question(text: str) -> str:
 
 
 async def stock_question_node(state: GraphState) -> GraphState:
-    reply = await answer_stock_question(state["text"])
-    return {"reply": reply, **log_step("stock_question", "user=%s reply=%r", state["user_id"], short(reply))}
+    question = await standalone_question(state["text"], state.get("history"))
+    reply = await answer_stock_question(question)
+    return {"reply": reply, **log_step("stock_question", "user=%s question=%r reply=%r", state["user_id"],
+                                       short(question), short(reply))}

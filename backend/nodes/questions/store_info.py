@@ -1,8 +1,12 @@
-"""get_info: questions about the store itself, answered from the store documents in the vector DB (RAG)."""
+"""get_info: questions about the store itself, answered from the store documents in the vector DB (RAG).
+A follow-up ('and on Saturday?') is first made a complete question from the history (standalone.py)."""
+import asyncio
+
 from database.vector_db import db
 from graph.state import GraphState
 from langchain_core.messages import HumanMessage, SystemMessage
 from nodes.llm import llm
+from nodes.questions.standalone import standalone_question
 from nodes.shared.logs import log_step, short
 
 NO_INFO_REPLY = "Sorry, I don't have that information."
@@ -38,6 +42,8 @@ def answer_store_question(question: str) -> str:
     return response.content
 
 
-def get_info_node(state: GraphState) -> GraphState:
-    reply = answer_store_question(state["text"])
-    return {"reply": reply, **log_step("get_info", "user=%s reply=%r", state["user_id"], short(reply))}
+async def get_info_node(state: GraphState) -> GraphState:
+    question = await standalone_question(state["text"], state.get("history"))
+    reply = await asyncio.to_thread(answer_store_question, question)
+    return {"reply": reply, **log_step("get_info", "user=%s question=%r reply=%r", state["user_id"],
+                                       short(question), short(reply))}

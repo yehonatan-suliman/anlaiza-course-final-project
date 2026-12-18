@@ -19,6 +19,7 @@ from nodes.buy.validate import validate_buy_request  # noqa: E402
 from nodes.add_product.card import product_card  # noqa: E402
 from nodes.add_product.checks import validate_new_product  # noqa: E402
 from nodes.add_product.read import structure_new_product  # noqa: E402
+from nodes.questions.standalone import standalone_question  # noqa: E402
 from utils.mcp_tools import load_catalog  # noqa: E402
 
 PREV = [H("2 milk 1% and a hummus"), A("Your order:\n- 2 x Milk 1%\n- 1 x Hummus"), H("continue"), A("Order placed!")]
@@ -169,6 +170,24 @@ PRODUCT_ANSWER_CASES = [
     ("yes, save it", "complete", "confirm"), ("looks good", "complete", "confirm"),
     ("when do you close today?", "missing", "other"), ("do you have oat milk?", "complete", "other"),
 ]
+# A follow-up made a complete question (standalone_question): (message, history, words it must have
+# (a tuple = any one of them), words it must NOT have). Worded unlike the prompt's examples.
+FRIDAY = [H("when do you open on friday?"), A("Friday: 07:00 to 14:00.")]
+OAT = [H("do you have oat milk?"), A("Yes: Oat milk, 1 liter cartons, 12 in stock.")]
+FOLLOWUP_CASES = [
+    ("and on saturday?", FRIDAY, ["saturday", ("open", "hour", "close")], []),
+    ("how much is it?", OAT, ["oat milk", ("price", "cost", "how much")], []),
+    ("is it in stock?", [H("how much is the hummus?"), A("Hummus costs 8.90 NIS per tub.")],
+     ["hummus", ("stock", "available", "have")], []),
+    ("and the 3%?", [H("how much is milk 1%?"), A("Milk 1% costs 6.90 NIS per carton.")],
+     ["milk", "3%", ("price", "cost", "how much")], []),
+    ("what about sunday?", FRIDAY, ["sunday", ("open", "hour", "close")], ["friday"]),
+    # a new topic keeps its own question
+    ("where is the store?", FRIDAY, ["where"], ["friday", "open"]),
+    ("do you sell pizza?", OAT, ["pizza"], ["oat"]),
+    # no history: unchanged, no AI call
+    ("and on saturday?", None, ["and on saturday?"], []),
+]
 CARD_INCOMPLETE = {"name": "Speed milk", "category": "Dairy", "price": None, "container": "carton",
                    "container_amount": 1.0, "unit": "liter", "starting_stock": None, "guessed": ["category", "packaging"]}
 # The problems as validate_new_product writes them (nodes/add_product/checks.py)
@@ -211,6 +230,20 @@ async def classify_tests() -> list[tuple[str, int, int]]:
               + ("" if got == expected else f"  expected={expected}"))
     results.append(("Product answer", passed, len(PRODUCT_ANSWER_CASES)))
     return results
+
+
+async def followup_tests() -> tuple[int, int]:
+    passed = 0
+    for text, history, must, must_not in FOLLOWUP_CASES:
+        start = time.time()
+        got = await standalone_question(text, history)
+        low = got.lower()
+        ok = (all(any(w in low for w in (m if isinstance(m, tuple) else (m,))) for m in must)
+              and not any(w in low for w in must_not))
+        passed += ok
+        print(f"{'PASS' if ok else 'FAIL'} follow-up {text!r:24} {time.time() - start:4.1f}s  -> {got!r}"
+              + ("" if ok else f"  must={must} must_not={must_not}"))
+    return passed, len(FOLLOWUP_CASES)
 
 
 def _check_product(card, problems, note, expected) -> bool:
@@ -270,8 +303,11 @@ async def main():
     p_passed, p_total = await product_tests()
     print("\n--- Classify ---")
     classified = await classify_tests()
+    print("\n--- Follow-up questions ---")
+    f_passed, f_total = await followup_tests()
     print(f"\nBuy: {passed}/{len(CASES)}   Add stock: {s_passed}/{s_total}   Add product: {p_passed}/{p_total}   "
-          + "   ".join(f"{name}: {ok}/{total}" for name, ok, total in classified) + "   passed")
+          + "   ".join(f"{name}: {ok}/{total}" for name, ok, total in classified)
+          + f"   Follow-up: {f_passed}/{f_total}   passed")
 
 
 async def stock_tests(catalog) -> tuple[int, int]:
@@ -292,4 +328,5 @@ async def stock_tests(catalog) -> tuple[int, int]:
     return passed, total
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

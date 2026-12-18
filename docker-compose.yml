@@ -2,13 +2,15 @@
 #
 #   backend       FastAPI + Discord bot                                    http://localhost:8000
 #   chunking-api  PDF/text chunking (Docling)                              http://localhost:8001/docs
-#   mcp           read-only MCP server over the stock table (HTTP)         http://localhost:8002/mcp
+#   mcp           read-only MCP server over products + inventory (HTTP)    http://localhost:8002/mcp
 #   migrate       runs the database migrations (tables + seed data) once, then exits
-#   postgres      stock + staff tables, graph checkpoints
+#   postgres      products, inventory, staff tables, graph checkpoints
 #   redis         the active interaction of each customer
+#   chroma        the vector DB: store documents, admin info, products      http://localhost:8003
+#   ollama        the local LLM + embeddings (models kept in the ollama-models volume)
+#   ollama-pull   pulls the two models once, then exits (backend starts after it)
 #
-# Ollama is NOT in compose: it runs on the host (it uses the host's GPU), reached at
-# host.docker.internal. Pull the models there first: ollama pull qwen3:4b-instruct / nomic-embed-text
+# Ollama runs on the CPU (no GPU needed), so it starts the same on any machine.
 # Secrets (DISCORD_TOKEN, ...) come from backend/.env; the values below override it for Docker.
 
 # The SQL connection, shared by backend, migrate and mcp
@@ -43,31 +45,32 @@ services:
     restart: unless-stopped
     env_file: backend/.env
     environment:
-      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      OLLAMA_BASE_URL: http://ollama:11434
       CHUNKING_API_URL: http://chunking-api:8001
       MCP_URL: http://mcp:8002/mcp
       REDIS_URL: redis://redis:6379/0
       <<: *sql-env
-      DB_PATH: /app/chroma_db
+      CHROMA_HOST: chroma
+      CHROMA_PORT: 8000
       REFERENCE_PDF: /app/data/docs/store_info.pdf
-    extra_hosts:
-      - "host.docker.internal:host-gateway"  # needed on Linux; Docker Desktop has it already
     ports:
       - "8000:8000"
-    volumes:
-      - chroma-data:/app/chroma_db         # the vector DB (PDF chunks + admin info)
     depends_on:
       migrate:
         condition: service_completed_successfully
       redis:
         condition: service_started
+      chroma:
+        condition: service_healthy
       chunking-api:
         condition: service_healthy
       mcp:
         condition: service_started
+      ollama-pull:
+        condition: service_completed_successfully
 
   # The backend's agents use its tools (search_stock, get_stock_item, list_stock) over HTTP.
-  # It only reads the stock table; it starts after migrate created it.
+  # It only reads the products and inventory tables; it starts after migrate created them.
   mcp:
     build:
       context: .
@@ -125,8 +128,60 @@ services:
     volumes:
       - redis-data:/data
 
+  # The vector DB (backend/database/vector_db.py): the store document's chunks, admin-added info and
+  # the products for search by meaning. The embeddings are made by the backend (Ollama); this only
+  # stores and searches them. The server's version must match the chromadb client in the backend.
+  chroma:
+    image: chromadb/chroma:1.5.9
+    container_name: store-chroma
+    restart: unless-stopped
+    ports:
+      - "8003:8000"            # CHROMA_HOST=localhost, CHROMA_PORT=8003 to use it from a local backend
+    volumes:
+      - chroma-data:/data      # the same volume the backend used for its chroma folder: the data stays
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "cat < /dev/null > /dev/tcp/localhost/8000"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # The local LLM and the embedding model. No host port: only the backend uses it (ollama:11434),
+  # and the host's own Ollama (for running the backend locally) can keep port 11434.
+  # Look inside: docker compose exec ollama ollama list
+  ollama:
+    image: ollama/ollama:latest
+    container_name: store-ollama
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m               # keep the models loaded between messages
+    volumes:
+      - ollama-models:/root/.ollama        # the downloaded models (a few GB): pulled only once
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  # One-off: pulls the models the backend uses, then exits. The first time this downloads a few GB.
+  # Offline, a model that is already in the volume is enough ("ollama show" finds it).
+  ollama-pull:
+    image: ollama/ollama:latest
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      LLM_MODEL: ${LLM_MODEL:-qwen3:4b-instruct}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-nomic-embed-text}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - for m in "$$LLM_MODEL" "$$EMBEDDING_MODEL"; do ollama pull "$$m" || ollama show "$$m" > /dev/null || exit 1; done
+    restart: "no"
+    depends_on:
+      ollama:
+        condition: service_healthy
+
 volumes:
   chroma-data:
   hf-models:
+  ollama-models:
   postgres-data:
   redis-data:

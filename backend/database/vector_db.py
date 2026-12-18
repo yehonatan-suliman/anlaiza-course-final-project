@@ -1,34 +1,32 @@
-"""ChromaDB vector store (persisted in settings.db_path), embeddings from Ollama.
+"""ChromaDB vector store, embeddings from Ollama. In Docker it is the chroma server (CHROMA_HOST);
+running locally without CHROMA_HOST, a folder on disk (DB_PATH).
 
 - reference: the store document's chunks and admin-added information (RAG answers).
 - products:  the catalog, for finding products by meaning (buy / add-stock matching).
 """
-from pathlib import Path
 from typing import Iterable
 
+import chromadb
+from langchain_chroma import Chroma
 from langchain_ollama import OllamaEmbeddings
 from my_init import settings
-from langchain_chroma import Chroma
+
+
+def _client() -> chromadb.ClientAPI:
+    """The chroma server when CHROMA_HOST is set, else the local folder DB_PATH."""
+    if settings.chroma_host:
+        return chromadb.HttpClient(host=settings.chroma_host, port=settings.chroma_port)
+    return chromadb.PersistentClient(path=settings.db_path)
 
 
 class VectorDB:
     """The app's Chroma collections (see the module docstring)."""
 
-    def __init__(self, db_path: str | Path, embedding_model: str):
-        self.embeddings = OllamaEmbeddings(
-            model=embedding_model, base_url=settings.ollama_base_url
-        )
-        self.reference_vector = Chroma(
-            collection_name="reference",
-            embedding_function=self.embeddings,
-            persist_directory=db_path,  # leave this out to keep it in memory only
-        )
+    def __init__(self, client: chromadb.ClientAPI, embedding_model: str):
+        self.embeddings = OllamaEmbeddings(model=embedding_model, base_url=settings.ollama_base_url)
+        self.reference_vector = Chroma(collection_name="reference", embedding_function=self.embeddings, client=client)
         # The store's products, for finding them by meaning (kept in step by sync_products)
-        self.products_vector = Chroma(
-            collection_name="products",
-            embedding_function=self.embeddings,
-            persist_directory=db_path,
-        )
+        self.products_vector = Chroma(collection_name="products", embedding_function=self.embeddings, client=client)
 
     def set_reference(self, texts: Iterable[str], metadatas: Iterable[dict] = []) -> None:
         return self.reference_vector.add_texts(texts, metadatas=metadatas)
@@ -94,6 +92,4 @@ class VectorDB:
         return [doc.metadata["product_id"] for doc, score in results if score <= best + margin]
 
 
-
-
-db = VectorDB(db_path=settings.db_path, embedding_model=settings.embedding_model)
+db = VectorDB(client=_client(), embedding_model=settings.embedding_model)

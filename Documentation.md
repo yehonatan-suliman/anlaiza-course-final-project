@@ -1,7 +1,7 @@
 # Documentation
 
 FreshMart AI Assistant: a supermarket assistant on Discord. Customers get answers from the store's
-documents and place orders; admins add stock and new store information. Everything runs on a local
+documents and place orders; admins add stock, new products and new store information. Everything runs on a local
 LLM (`qwen3:4b-instruct` through Ollama). The diagrams are below and in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Requirements → where they are
@@ -11,16 +11,16 @@ LLM (`qwen3:4b-instruct` through Ollama). The diagrams are below and in [ARCHITE
 | RAG pipeline | Store PDF → chunking API (Docling) → `nomic-embed-text` embeddings → ChromaDB → grounded answer, or "I don't have that information" |
 | LangChain agent, ≥ 3 tools | Agents built with `create_agent`: `search_stock`, `get_stock_item`, `list_stock` (MCP), `split_text` (chunking API), `get_headings` (vector DB) |
 | Tool with external API / MCP | Our MCP server (`mcp_server/server.py`) and the chunking API (`/split`) |
-| Structured output (Pydantic) | Request type, buy/stock extraction, answer intent, headings, simplified info: all Pydantic schemas |
+| Structured output (Pydantic) | Request type, buy/stock extraction, answer intent, new product details + packaging, complete follow-up question, headings, simplified info: all Pydantic schemas |
 | External integration | Discord bot (messages + Pay/Confirm buttons), end to end |
 | FastAPI backend | `backend/main.py` (runs the bot and the flow, `/health`); `chunking_api/main.py`: `/chunk`, `/split` |
-| Docker | `docker-compose.yml`: migrate (one-off), backend, mcp, chunking-api, postgres, redis |
+| Docker | `docker-compose.yml`: migrate and ollama-pull (one-off), backend, mcp, chunking-api, postgres, redis, chroma, ollama (on the CPU) |
 
 ## Architecture
 
 ### Services
 
-Everything inside the box runs in Docker Compose; Ollama runs on the host.
+Everything runs in Docker Compose, Ollama included (on the CPU).
 
 ```mermaid
 flowchart TB
@@ -36,10 +36,9 @@ flowchart TB
         chunk["chunking-api<br/>FastAPI + Docling<br/>/chunk  /split"]
         pg[("PostgreSQL<br/>products, inventory, staff,<br/>graph checkpoints")]
         redis[("Redis<br/>active conversation<br/>per customer")]
-        chroma[("ChromaDB<br/>store documents + admin info,<br/>products (vector search)")]
+        chroma[("chroma (ChromaDB server)<br/>store documents + admin info,<br/>products (vector search)")]
+        ollama["ollama<br/>qwen3:4b-instruct<br/>nomic-embed-text<br/>(CPU)"]
     end
-
-    ollama["Ollama (host)<br/>qwen3:4b-instruct<br/>nomic-embed-text"]
 
     user <--> bot
     bot --> flow
@@ -51,8 +50,7 @@ flowchart TB
     flow --> redis
     flow -- "RAG search, add info,<br/>search_products tool" --> chroma
     flow -- "split_text tool, PDF at startup" --> chunk
-    flow -- "LLM calls" --> ollama
-    chroma -- "embeddings" --> ollama
+    flow -- "LLM calls, embeddings" --> ollama
 ```
 
 ### Request flow
@@ -64,30 +62,33 @@ flowchart LR
     start([message]) --> classify["classify<br/>(LLM, Pydantic)"]
     classify --> auth{"router_auth<br/>admin check in code"}
 
-    auth -->|get_info| rag["RAG answer<br/>from ChromaDB"] --> e1([reply])
-    auth -->|stock_question| agent["agent +<br/>MCP tools"] --> e2([reply])
+    auth -->|get_info / stock_question| full["follow-up → complete question<br/>(LLM + code check)"]
+    full -->|get_info| rag["RAG answer<br/>from ChromaDB"] --> e1([reply])
+    full -->|stock_question| agent["agent +<br/>MCP tools"] --> e2([reply])
     auth -->|not admin| deny["deny"] --> e3([reply])
 
     auth -->|buy| buy["buy<br/>AI: split → match → amount"] --> val["validate_order<br/>(code)"] --> price["calculate_price<br/>(code)"] --> confirm["confirm_order<br/>⏸ wait for customer"]
     confirm --> ans{"classify_answer<br/>(LLM)"}
     ans -->|change| change["change_order"] --> val
     ans -->|undo| undo["undo_change<br/>(code: order before<br/>the last change)"] --> confirm
-    ans -->|confirm| pay["payment<br/>⏸ Pay / Cancel buttons"] --> done["confirm_buy<br/>inventory − items"] --> e4([reply])
-    ans -->|cancel| cancel["cancel"] --> e5([reply])
+    ans -->|confirm| pay["payment<br/>⏸ Pay / Cancel buttons"] -->|pay| done["confirm_buy<br/>inventory − items"] --> e4([reply])
+    ans -->|cancel| cancel["cancel<br/>(one node for every flow)"] --> e5([reply])
+    pay -->|cancel| cancel
     ans -->|other| other["answer_other"] --> classify
 
-    auth -->|add_stock, admin| addstock["add_stock<br/>AI: split → match → amount"] --> vs["validate_stock<br/>(code)"] --> sc["stock_confirm<br/>⏸ Confirm / Cancel"] --> asd["add_stock_done<br/>inventory + items"] --> e6([reply])
+    auth -->|add_stock, admin| addstock["add_stock<br/>AI: split → match → amount"] --> vs["validate_stock<br/>(code)"] --> sc["stock_confirm<br/>⏸ Confirm / Cancel"] -->|confirm| asd["add_stock_done<br/>inventory + items"] --> e6([reply])
+    sc -->|cancel| cancel
 
     auth -->|add_product, admin| addprod["add_product<br/>AI: details + packaging,<br/>guessed like similar products"] --> vp["validate_product<br/>(code: checks, duplicates)"]
     vp -->|no name| e8([question to admin])
     vp --> pc["product_confirm<br/>⏸ product card<br/>(buttons only when complete)"]
-    pc -->|typed answer| cpa{"classify_product_answer<br/>(LLM)"}
+    pc -->|typed answer| cpa{"classify_product_answer<br/>(LLM, card prompt)"}
     cpa -->|change| cprod["change_product<br/>AI: card + change"] --> vp
     cpa -->|confirm| apd
-    cpa -->|cancel / no| cp
+    cpa -->|cancel / no| cancel
     cpa -->|other| other
     pc -->|confirm| apd["add_product_done<br/>products + inventory rows,<br/>vector search entry"] --> e9([reply])
-    pc -->|cancel| cp["cancel"] --> e10([reply])
+    pc -->|cancel| cancel
 
     auth -->|add_info, admin| split["add_info<br/>split_text tool"] --> simp["add_info_simplify<br/>(LLM)"] --> head["add_info_heading<br/>get_headings tool"] --> save["add_info_save<br/>(code)"] --> e7([reply])
 ```
@@ -101,6 +102,8 @@ customer's next message (or button click) resumes it.
 One FastAPI process that also runs the Discord bot. At startup it checks the Alembic migrations
 (in Docker the `migrate` service has already applied them, so this does nothing), loads the store PDF into ChromaDB if it is empty, opens the LangGraph
 checkpointer and starts the bot. The bot calls the flow directly in the same process (no HTTP hop).
+In Docker it starts only after `migrate` and `ollama-pull` finished and `chroma` and the chunking API
+are healthy, so the tables, the models and the vector DB are there before the first message.
 
 ### The flow (`backend/graph/`, LangGraph)
 `graph/build.py` only wires the nodes together; `graph/state.py` is what the graph remembers;
@@ -156,6 +159,22 @@ Example (one order):
 | click **Pay** | `A` (from the button) | cleared | "Order confirmed" |
 | "When do you open?" | new `B` | — | answered at once |
 
+### Chat history
+The bot reads the user's last 3 answered requests in the channel, each with the bot's reply
+(`recent_messages` in `discord_bot.py`; other users' messages are ignored). The graph gets them as
+`history`, and every AI step that reads the user uses them, **only to understand the current
+message**, never as a new request:
+
+| Step | Example the history explains |
+|---|---|
+| `classify` | "1%" after "Which milk do you want?" → still `buy` |
+| buy / add stock *split* | "the same as before", "add 20" after "how much ketchop left?" |
+| add product *read* | "6.90" answers the card's "What is the price?" |
+| order / card answers | the earlier order or card, to read "no, I wanted milk 1%" |
+| follow-up questions | "and on saturday?" after a question about Friday's hours |
+
+Only add info doesn't use it: an admin's info is saved exactly as written.
+
 ### Orders (`nodes/buy/`)
 - **buy** (`understand.py`: `split.py` → `match.py` → `amount.py`): three small AI steps, each with one job.
   1. *split*: the message, with the last 3 Discord request/reply pairs as context, becomes one short
@@ -179,7 +198,7 @@ Example (one order):
 - **calculate_price** (`price.py`, code): prices come from the database, never from the LLM. Every line shows
   how much one container holds: "1 x Maku (bag of 40): 17.00 NIS / bag" (by-weight lines: "1 kg Bananas").
 - **confirm_order**: the graph pauses (`interrupt`) and shows the priced order. The customer's answer
-  is classified (confirm / cancel / change / other); "add 2 hummus" changes the order and loops
+  is classified (confirm / cancel / change / undo / other); "add 2 hummus" changes the order and loops
   back to validation.
 - **payment** (`pay.py`): a second pause with Pay / Cancel buttons. **confirm_buy** then removes the items from the
   `inventory` table in one transaction (`WHERE quantity >= q`), so two customers can't buy the last item.
@@ -243,13 +262,26 @@ The same extraction and validation as buying (without the stock check), with its
 Confirm button with the container sizes ("- 40 x Maku (bag of 40)", "- 30 kg Bananas"), then the
 items are *added* to the `inventory` table in one transaction (a row is created for a product that has none yet).
 
+### Follow-up questions (`nodes/questions/standalone.py`)
+Both question nodes below first make a follow-up a complete question, from the last Discord
+messages: "and on saturday?" after "when do you open on friday?" → "What time do you open on
+Saturday?"; "how much is it?" after "do you have oat milk?" → "How much is oat milk?". The vector
+search and the stock agent see only one question, so the follow-up alone would find nothing.
+- One small AI step with one job. Without history the message is used as it is (no AI call).
+- Still a fragment ("What about Sunday?": the small model often leaves those unchanged) → a second,
+  narrower AI job: the earlier question again, asked about the new thing.
+- Code checks the result keeps the message's own topic words ("pizza", "saturday", "3%"); if not,
+  the message is used as it is. The AI once turned "do you sell pizza?" into the earlier "do you
+  have oat milk?", which would have answered the wrong question.
+
 ### Store questions: RAG (`nodes/questions/store_info.py`)
-The question is embedded and the closest chunks are fetched from ChromaDB. Chunks farther than a
+The (complete) question is embedded and the closest chunks are fetched from ChromaDB. Chunks farther than a
 distance threshold are ignored; with nothing left, the bot answers "Sorry, I don't have that
 information" without calling the LLM. Otherwise the LLM answers only from those chunks.
 
 ### Stock questions (`nodes/questions/stock.py`)
-An agent with the MCP server's read tools answers "Do you have oat milk? How much is it?".
+An agent with the MCP server's read tools answers the (complete) question: "Do you have oat milk?",
+then "how much is it?" → "How much is oat milk?".
 
 ### Add info (admins, `nodes/add_info/`), four nodes
 1. **add_info** (`split.py`): an agent calls `split_text` (the chunking API's `/split`) and chooses the split
@@ -267,14 +299,14 @@ flow's graph nodes are in its `nodes.py`; the other files are the steps those no
 | Folder | Files |
 |---|---|
 | `graph/` | `build.py` (wiring only), `state.py` (what the graph remembers), `run.py` (one message: start or resume) |
-| `nodes/classify/` | `request.py` (request type), `answer.py` (an answer's intent), `router.py` (admin check, answer routes), `nodes.py` |
+| `nodes/classify/` | `request.py` (request type), `answer.py` (an answer's intent: one prompt for orders, one for product cards), `router.py` (admin check, answer routes), `nodes.py` |
 | `nodes/buy/` | `models.py`, `split.py`, `match.py`, `amount.py`, `understand.py`, `validate.py`, `price.py`, `lines.py` (order text), `pay.py`, `nodes.py` |
 | `nodes/add_stock/` | `save.py` (adds to the stock), `nodes.py` (reuses buy's understanding and checks) |
 | `nodes/add_product/` | `models.py`, `lookup.py`, `read.py`, `written.py`, `checks.py`, `card.py`, `save.py`, `nodes.py` |
 | `nodes/add_info/` | `split.py`, `simplify.py`, `headings.py`, `records.py`, `nodes.py` |
-| `nodes/questions/` | `store_info.py` (RAG), `stock.py` (MCP agent) |
+| `nodes/questions/` | `standalone.py` (a follow-up → a complete question), `store_info.py` (RAG), `stock.py` (MCP agent) |
 | `nodes/shared/` | `nodes.py` (one `cancel` node for every flow, `answer_other`, `deny`), `buttons.py`, `packaging.py`, `logs.py` |
-| `nodes/llm.py` | the one local model, the shared history placeholder, `structured()` (schema + one retry) |
+| `nodes/llm.py` | the one local model, the shared history placeholder, `structured()` (schema + one retry), `agent_answer()` (an agent's plain-text answer → the schema) |
 
 ### Chunking API (`chunking_api/`)
 A separate FastAPI service: `POST /chunk` turns a PDF into chunks (Docling conversion,
@@ -287,11 +319,15 @@ A FastMCP server over the `products` and `inventory` tables. In Docker it is its
 **read-only**: `search_stock`, `get_stock_item`, `list_stock`.
 
 ### Storage
-| Store | Holds |
-|---|---|
-| PostgreSQL (SQLite locally) | `products` (what the store sells: name, category, price, container), `inventory` (how many containers of each product are in stock; deleted with its product), `staff`, and the LangGraph checkpoints (paused orders) |
-| ChromaDB | the store document's chunks and admin-added information; `products`: the catalog for search by meaning |
-| Redis | which conversation each customer is in now (expires after 24 h) |
+| Store | Holds | Docker volume (locally) |
+|---|---|---|
+| PostgreSQL | `products` (what the store sells: name, category, price, container), `inventory` (how many containers of each product are in stock; deleted with its product), `staff`, and the LangGraph checkpoints (paused orders) | `postgres-data` (`store.db`, SQLite) |
+| ChromaDB (`chroma` service) | `reference`: the store document's chunks and admin-added information; `products`: the catalog for search by meaning | `chroma-data` (`./chroma_db` folder) |
+| Redis | which conversation each customer is in now (expires after 24 h) | `redis-data` |
+| Ollama | the LLM and the embedding model, downloaded once by `ollama-pull` | `ollama-models` (the host's Ollama) |
+| Chunking API | Docling's and the tokenizer's models, downloaded once | `hf-models` |
+
+`docker compose down -v` deletes all these volumes: the data, and the models (downloaded again at the next start).
 
 ### Database migrations (Alembic, `migrations/`)
 The SQL tables and their seed data (the products and the first admin) are created by Alembic
@@ -313,7 +349,7 @@ PostgreSQL always enforces them.
 
 ### Understanding test (`tests/buy_eval.py`)
 Runs the real AI steps + the code checks on fixed messages and compares them with what's expected
-(no database writes). Six sections:
+(no database writes). Seven sections:
 
 | Section | What it checks |
 |---|---|
@@ -323,11 +359,14 @@ Runs the real AI steps + the code checks on fixed messages and compares them wit
 | Request type | every type of `classify`, incl. follow-ups from the history and "product questions are never get_info" |
 | Order answer | every intent of `classify_answer`: confirm, cancel, change, undo, other |
 | Product answer | the product-card prompt, on the card exactly as the bot shows it (missing price + stock, missing stock, complete): cancel ("no"), change ("we have 12", "15", "none right now"), confirm, other |
+| Follow-up | `standalone_question`: follow-ups ("and on saturday?", "how much is it?", "what about sunday?") become complete questions; a new topic ("do you sell pizza?") and a message without history stay as they are |
 
 Test messages are worded differently from the prompts' examples, so a pass means the AI understood
 and didn't just copy an example. Run it from the project root after any prompt change (it uses the
-same ChromaDB folder as the bot): `.venv/Scripts/python.exe tests/buy_eval.py`. It needs Ollama
-and takes a few minutes (longer when the model is loading).
+same ChromaDB folder as the bot run locally): `.venv/Scripts/python.exe tests/buy_eval.py`. It needs Ollama on
+the host (the `ollama` container has no host port, so only the backend in Docker reaches it) and takes about 15 minutes on a CPU-only machine (longer when the model is loading).
+One section can also be run alone, e.g. `python -c "import asyncio, sys; sys.path.insert(0, 'tests');
+import buy_eval; print(asyncio.run(buy_eval.followup_tests()))"`.
 
 ## Tools
 
@@ -340,7 +379,7 @@ and takes a few minutes (longer when the model is loading).
 | `split_text(info, chunk_size, ...)` | add_info | chunking API `/split` | no |
 | `get_headings()` | add_info_heading | ChromaDB | no |
 
-**No tool writes.** Every database change (buy, add stock, save info) is done by code in its own
+**No tool writes.** Every database change (buy, add stock, add product, save info) is done by code in its own
 graph node, after validation and after the user confirms.
 
 ## Integrations
@@ -348,7 +387,8 @@ graph node, after validation and after the user confirms.
 - **Discord** (`discord_bot.py`): messages go to `run_graph`. When the graph pauses for a click,
   the bot sends buttons whose `custom_id` holds the button, the user and the interaction id, so
   buttons keep working after a restart. Only the user who placed an order can click its buttons.
-- **Ollama**: the LLM and the embeddings run locally on the host.
+- **Ollama**: the LLM and the embeddings run locally, in the `ollama` container (`ollama-pull` downloads
+  the models once into a volume). Running the backend without Docker, it uses an Ollama on the host.
 - **MCP**: the backend talks to its MCP server with `fastmcp`, over HTTP in Docker (stdio locally); the server's tools are
   turned into LangChain tools (`utils/mcp_tools.py`).
 - **Chunking API**: HTTP from the backend, for the PDF at startup and for `split_text`.
@@ -360,7 +400,7 @@ graph node, after validation and after the user confirms.
   conversion, stock, prices, writes). A 4B local model is not reliable enough for one agent to do
   everything.
 - **The LLM never changes data.** Tools are read-only; writes happen in code, in one transaction,
-  after a human confirms (order → continue → Pay; stock → Confirm).
+  after a human confirms (order → continue → Pay; stock → Confirm; new product → Confirm).
 - **Roles are checked in code.** The admin check is a SQL lookup in the router, not a prompt rule.
 - **Human in the loop with `interrupt()`.** Orders pause and are saved by the checkpointer, so a
   customer can answer minutes later, or after a restart, in the same conversation.
@@ -375,6 +415,13 @@ graph node, after validation and after the user confirms.
   (a ChromaDB vector search tool), so the catalog never has to fit in a prompt. A word-based
   search (`search_stock`) was tried first and was less accurate: it can't find 'coke' or 'beaf'.
 
+- **ChromaDB as its own service.** In Docker the backend talks to the `chroma` server over HTTP
+  (`CHROMA_HOST`), like PostgreSQL and Redis: the data has one owner, and the backend container holds
+  no state. Locally, without `CHROMA_HOST`, it is a folder (`DB_PATH`), so nothing extra has to run.
+  The embeddings are made by the backend with Ollama; the server only stores and searches them.
+  The client is pinned to the server's version (`chromadb==1.5.9`), because they must match.
+- **Ollama in Compose, on the CPU.** `docker compose up` starts everything, models included, on any
+  machine: no GPU, driver or NVIDIA toolkit needed. The price is speed (see the limitations).
 - **Migrations as their own step.** A one-off `migrate` container runs before the services that
   use the tables, so the MCP server never starts against a database without them, and a failed
   migration stops the start instead of failing later at the first request.
@@ -394,6 +441,20 @@ graph node, after validation and after the user confirms.
 - **Ambiguous products.** "milk" matches three products; with the catalog in the prompt the
   model asked which one, but with the search tool it sometimes adds all of them. This is a known
   open issue (see below).
+- **One prompt for two kinds of answers.** The product card first reused the order's answer
+  classifier. Its prompt only knew orders, so "we have 12" (the stock the card asks for) was read
+  as a new request and the card was lost. Fix: the same intents with a separate prompt for the
+  card. The test had missed it because its card used shorter problem texts than the real card;
+  it now uses the exact texts.
+- **A fix shows the next bug.** Once "we have 12" reached the card, the packaging AI read the 12 as
+  the size ("pack of 12 g"). Fix in code: a change that doesn't mention packaging keeps the card's
+  packaging, and the packaging AI isn't asked.
+- **Follow-up questions.** `classify` used the history, so "and on saturday?" was routed to the store
+  questions, but the answering step got only "and on saturday?", and the search found nothing.
+  Fix: a step that makes it a complete question first. Two lessons from it: the model left
+  "what about sunday?" unchanged whatever the prompt said, which a second, narrower job ("ask the
+  earlier question about X") fixed; and it once swapped a new question for the earlier one, so code
+  checks that the message's own words are kept.
 - **Testing async LLM code.** Running several `asyncio.run` calls in one test made every call after
   the first fail ("Event loop is closed"), because the shared Ollama client is tied to the first
   loop. Tests must run in one event loop, as the app does.
@@ -402,5 +463,6 @@ graph node, after validation and after the user confirms.
 
 - "milk" (several matching products) can add all matches instead of asking which one.
 - Headings are chosen per piece, so two pieces on the same topic can get different headings.
-- Every order and add-info request makes several LLM calls; on a CPU-only machine this is slow.
+- Every order and add-info request makes several LLM calls, and Ollama in Compose runs on the CPU,
+  so answers are slow.
 - Wrong admin entries in the knowledge base can't be deleted from Discord yet.

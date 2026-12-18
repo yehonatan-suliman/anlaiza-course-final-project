@@ -7,6 +7,7 @@ langchain>=1.0
 langgraph
 langchain-ollama
 langchain_chroma
+chromadb==1.5.9  # the same version as the chroma server image (docker-compose.yml)
 sqlalchemy
 alembic
 psycopg[binary]
